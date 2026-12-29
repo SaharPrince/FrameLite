@@ -141,6 +141,22 @@ pub struct ZoomKeyframe {
     pub zoom: f64,
 }
 
+/// Map a crop-local cursor point through the same aspect-preserving scale and
+/// centered padding used by capture output filters.
+fn map_cursor_to_output(
+    x: u32, y: u32, source_width: u32, source_height: u32, output_width: u32, output_height: u32,
+) -> (i32, i32) {
+    let scale = (output_width as f64 / source_width as f64)
+        .min(output_height as f64 / source_height as f64);
+    let scaled_width = source_width as f64 * scale;
+    let scaled_height = source_height as f64 * scale;
+    let pad_x = (output_width as f64 - scaled_width) / 2.0;
+    let pad_y = (output_height as f64 - scaled_height) / 2.0;
+    let mapped_x = (x as f64 * scale + pad_x).round().clamp(0.0, (output_width - 1) as f64) as i32;
+    let mapped_y = (y as f64 * scale + pad_y).round().clamp(0.0, (output_height - 1) as f64) as i32;
+    (mapped_x, mapped_y)
+}
+
 #[cfg(windows)]
 mod windows_cursor {
     use super::{CursorEvent, SidecarWriter};
@@ -290,11 +306,10 @@ mod windows_cursor {
                             if inside_capture {
                                 let (event_x, event_y) = match (capture_bounds, output_size) {
                                     (Some((source_width, source_height)), Some((target_width, target_height))) => {
-                                        let x = (local_x as u64 * target_width as u64 / source_width as u64)
-                                            .min((target_width - 1) as u64) as i32;
-                                        let y = (local_y as u64 * target_height as u64 / source_height as u64)
-                                            .min((target_height - 1) as u64) as i32;
-                                        (x, y)
+                                        super::map_cursor_to_output(
+                                            local_x as u32, local_y as u32, source_width, source_height,
+                                            target_width, target_height,
+                                        )
                                     }
                                     _ => (local_x, local_y),
                                 };
@@ -356,12 +371,19 @@ pub use windows_cursor::CursorEventCollector;
 
 #[cfg(test)]
 mod tests {
-    use super::{read_events, CursorEvent, SidecarTimeline, SidecarWriter};
+    use super::{map_cursor_to_output, read_events, CursorEvent, SidecarTimeline, SidecarWriter};
     use std::{
         fs,
         io::Cursor,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn output_coordinate_mapping_preserves_aspect_ratio_and_letterbox_offsets() {
+        assert_eq!(map_cursor_to_output(320, 240, 640, 480, 1280, 720), (640, 360));
+        assert_eq!(map_cursor_to_output(0, 240, 640, 480, 1280, 720), (160, 360));
+        assert_eq!(map_cursor_to_output(640, 360, 1280, 720, 1280, 720), (640, 360));
+    }
 
     #[test]
     fn writes_jsonl_events_to_a_sibling_sidecar() {
