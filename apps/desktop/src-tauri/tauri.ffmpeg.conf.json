@@ -1,0 +1,13 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/ffmpeg",
+      "binaries/ffprobe"
+    ],
+    "resources": {
+      "resources/THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md",
+      "resources/LICENSE-FFMPEG-GPLv3.txt": "LICENSE-FFMPEG-GPLv3.txt",
+      "resources/FFMPEG-BUILD-INFO.txt": "FFMPEG-BUILD-INFO.txt"
+    }
+  }
+}

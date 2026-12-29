@@ -32,6 +32,20 @@ type RecordingInfo = {
 type Target = "screen" | "window" | "region";
 type AudioDevice = { id: string; name: string; backend: string; isSystemOutput: boolean };
 type AudioDeviceEnumeration = { backend: string; devices: AudioDevice[]; diagnostics: string[] };
+type RuntimeReadiness = {
+  profile: CaptureProfile;
+  ffmpegAvailable: boolean;
+  ffmpegPath: string | null;
+  ffprobeAvailable: boolean;
+  ffprobePath: string | null;
+  audioBackend: string;
+  audioDevices: AudioDevice[];
+  audioDiagnostics: string[];
+  windowClickTrackingAvailable: boolean;
+  windowClickTrackingReason: string;
+  systemLoopbackAvailable: boolean;
+  systemLoopbackReason: string;
+};
 type Preset = "game" | "tutorial" | "quick_clip";
 
 const springTransition = { type: "spring", stiffness: 330, damping: 28 } as const;
@@ -53,6 +67,7 @@ function QuickPillView() {
   const [microphone, setMicrophone] = useState(false);
   const [audioDevices, setAudioDevices] = useState<AudioDevice[]>([]);
   const [audioDiagnostic, setAudioDiagnostic] = useState("");
+  const [readiness, setReadiness] = useState<RuntimeReadiness | null>(null);
   const [audioLoading, setAudioLoading] = useState(false);
   const [systemAudioDevice, setSystemAudioDevice] = useState("");
   const [microphoneDevice, setMicrophoneDevice] = useState("");
@@ -95,13 +110,15 @@ function QuickPillView() {
   const refreshAudioDevices = useCallback(async () => {
     setAudioLoading(true);
     try {
-      const result = await invoke<AudioDeviceEnumeration>("enumerate_audio_sources");
-      setAudioDevices(result.devices);
-      setAudioDiagnostic(result.diagnostics.join(" "));
-      setSystemAudioDevice((current) => result.devices.some((device) => device.id === current)
-        ? current : result.devices.find((device) => device.isSystemOutput)?.id || "");
-      setMicrophoneDevice((current) => result.devices.some((device) => device.id === current)
-        ? current : result.devices.find((device) => !device.isSystemOutput)?.id || result.devices[0]?.id || "");
+      const result = await invoke<RuntimeReadiness>("runtime_readiness");
+      setReadiness(result);
+      setProfile(result.profile);
+      setAudioDevices(result.audioDevices);
+      setAudioDiagnostic(result.audioDiagnostics.join(" "));
+      setSystemAudioDevice((current) => result.audioDevices.some((device) => device.id === current)
+        ? current : result.audioDevices.find((device) => device.isSystemOutput)?.id || "");
+      setMicrophoneDevice((current) => result.audioDevices.some((device) => device.id === current)
+        ? current : result.audioDevices.find((device) => !device.isSystemOutput)?.id || result.audioDevices[0]?.id || "");
     } catch (error) {
       setAudioDiagnostic(String(error));
     } finally {
@@ -110,14 +127,9 @@ function QuickPillView() {
   }, []);
 
   useEffect(() => {
-    let mounted = true;
-    invoke<CaptureProfile>("detect_profile")
-      .then((detected) => { if (mounted) setProfile(detected); })
-      .catch((error) => notify("Profile detection failed: " + String(error)));
     refreshRecordings();
     void refreshAudioDevices();
-    return () => { mounted = false; };
-  }, [notify, refreshAudioDevices, refreshRecordings]);
+  }, [refreshAudioDevices, refreshRecordings]);
 
   useEffect(() => {
     let cancelled = false;
@@ -454,6 +466,38 @@ function QuickPillView() {
                 <span>{profile?.fps ?? "—"} FPS</span>
                 <span>{profile?.encoder ?? "Detecting encoder"}</span>
               </div>
+              <section className="readiness-section" aria-label="Runtime readiness">
+                <div className="flags-label">RUNTIME READINESS</div>
+                <div className="readiness-statuses">
+                  <span className={"readiness-chip " + (readiness?.ffmpegAvailable ? "ready" : "missing")}>
+                    <i /> FFmpeg {readiness?.ffmpegAvailable ? "ready" : "missing"}
+                  </span>
+                  <span className={"readiness-chip " + (readiness?.ffprobeAvailable ? "ready" : "missing")}>
+                    <i /> FFprobe {readiness?.ffprobeAvailable ? "ready" : "missing"}
+                  </span>
+                </div>
+                <div className="readiness-device-heading">Audio devices · {readiness?.audioBackend ?? "checking"}</div>
+                <div className="readiness-active-audio">
+                  <span>System: {systemAudio ? (audioDevices.find((device) => device.id === systemAudioDevice)?.name ?? "not selected") : "off"}</span>
+                  <span>Mic: {microphone ? (audioDevices.find((device) => device.id === microphoneDevice)?.name ?? "not selected") : "off"}</span>
+                </div>
+                <div className="readiness-device-list">
+                  {audioDevices.length > 0
+                    ? audioDevices.map((device) => (
+                      <span key={device.id}>{device.isSystemOutput ? "Loopback" : "Input"} · {device.name}</span>
+                    ))
+                    : <span>No audio devices detected.</span>}
+                </div>
+                <div className="readiness-explanation">
+                  <p><strong>Window click-tracking:</strong> {readiness?.windowClickTrackingAvailable ? "Available." : (readiness?.windowClickTrackingReason ?? "Checking platform support…")}</p>
+                  <p><strong>System loopback:</strong> {readiness?.systemLoopbackAvailable ? "Available. " : "Unavailable. "}{readiness?.systemLoopbackReason ?? "Checking audio backend…"}</p>
+                </div>
+                <div className="readiness-lock">
+                  {profile?.suspend_ui_on_record
+                    ? "Quick-Pill suspension is locked for SoftwareOnly and iGPU Safe capture until recording stops. F9 and the tray remain available to stop."
+                    : "Quick-Pill remains visible during Dedicated GPU capture."}
+                </div>
+              </section>
               <div className="flags-label">FFMPEG VIDEO ARGUMENTS</div>
               <code className="flags-code">{profile?.ffmpeg_video_args.join(" ") || "No encoder arguments available."}</code>
             </motion.aside>

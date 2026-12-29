@@ -68,8 +68,60 @@ struct EditorTimeline {
     keyframes: Vec<ZoomKeyframe>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeReadiness {
+    profile: CaptureProfile,
+    ffmpeg_available: bool,
+    ffmpeg_path: Option<String>,
+    ffprobe_available: bool,
+    ffprobe_path: Option<String>,
+    audio_backend: String,
+    audio_devices: Vec<AudioDevice>,
+    audio_diagnostics: Vec<String>,
+    window_click_tracking_available: bool,
+    window_click_tracking_reason: String,
+    system_loopback_available: bool,
+    system_loopback_reason: String,
+}
+
 #[tauri::command]
 fn detect_profile() -> CaptureProfile { CaptureProfile::detect() }
+
+
+#[tauri::command]
+fn runtime_readiness() -> RuntimeReadiness {
+    let profile = CaptureProfile::detect();
+    let ffmpeg_path = profile.ffmpeg_path.clone();
+    let ffprobe_path = resolve_ffprobe_path(ffmpeg_path.as_deref());
+
+    let ffmpeg_available = ffmpeg_path.as_deref()
+        .is_some_and(|path| executable_responds(Path::new(path)));
+    let ffprobe_available = ffprobe_path.as_deref()
+        .is_some_and(executable_responds);
+
+    let (audio_backend, audio_devices, audio_diagnostics) =
+        match enumerate_audio_devices(ffmpeg_path.as_deref()) {
+            Ok(enumeration) => (enumeration.backend, enumeration.devices, enumeration.diagnostics),
+            Err(error) => (default_audio_backend().to_owned(), Vec::new(), vec![error]),
+        };
+    let system_loopback_available = audio_devices.iter().any(|device| device.is_system_output);
+
+    RuntimeReadiness {
+        profile,
+        ffmpeg_available,
+        ffmpeg_path,
+        ffprobe_available,
+        ffprobe_path: ffprobe_path.map(|path| path.to_string_lossy().into_owned()),
+        audio_backend,
+        audio_devices,
+        audio_diagnostics,
+        window_click_tracking_available: false,
+        window_click_tracking_reason: window_click_tracking_reason(),
+        system_loopback_available,
+        system_loopback_reason: system_loopback_reason(system_loopback_available),
+    }
+}
 
 #[tauri::command]
 fn enumerate_audio_sources() -> Result<clipforge_core::AudioDeviceEnumeration, String> {
@@ -364,6 +416,7 @@ fn start_recording_inner(
 
     let mut profile = CaptureProfile::detect();
     apply_preset(&mut profile, preset);
+    let suspend_ui_on_record = should_suspend_quick_pill(&profile);
     let ffmpeg = profile.ffmpeg_path.as_deref()
         .ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
     let audio = audio_config_for_selection(&profile, system_audio, microphone, system_device, microphone_device)?;
@@ -404,7 +457,7 @@ fn start_recording_inner(
     #[cfg(not(windows))]
     let sidecar_warning: Option<String> = None;
 
-    if profile.suspend_ui_on_record {
+    if suspend_ui_on_record {
         if let Some(window) = app.get_webview_window(QUICK_PILL) {
             if let Err(error) = window.hide() {
                 let _ = child.kill(); let _ = child.wait();
@@ -422,7 +475,7 @@ fn start_recording_inner(
     };
     *active = Some(RecordingSession {
         child, stdin, output_path, started_at: Instant::now(), profile_name: profile.display_name,
-        suspend_ui_on_record: profile.suspend_ui_on_record,
+        suspend_ui_on_record,
         #[cfg(windows)]
         cursor_collector,
     });
@@ -489,10 +542,108 @@ fn preflight_capture_setup(
     Ok(())
 }
 
+
+fn should_suspend_quick_pill(profile: &CaptureProfile) -> bool {
+    profile.suspend_ui_on_record
+        || matches!(profile.tier, HardwareTier::SoftwareOnly | HardwareTier::IGpuSafe)
+}
+
+fn resolve_ffprobe_path(ffmpeg_path: Option<&str>) -> Option<PathBuf> {
+    let executable_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+
+    if let Some(ffmpeg_path) = ffmpeg_path {
+        if let Some(ffmpeg_dir) = Path::new(ffmpeg_path).parent() {
+            let sibling = ffmpeg_dir.join(executable_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+
+    if let Some(executable_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+    {
+        let bundled = executable_dir.join(executable_name);
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+
+    let path_value = std::env::var_os("PATH")?;
+    for directory in std::env::split_paths(&path_value) {
+        let candidate = directory.join(executable_name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn executable_responds(path: &Path) -> bool {
+    path.is_file()
+        && Command::new(path)
+            .arg("-version")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+}
+
+fn default_audio_backend() -> &'static str {
+    #[cfg(target_os = "windows")]
+    { "windows_directshow" }
+    #[cfg(target_os = "linux")]
+    { "linux_pulse" }
+    #[cfg(target_os = "macos")]
+    { "macos_avfoundation" }
+    #[cfg(target_os = "android")]
+    { "android_native" }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
+    { "unsupported" }
+}
+
+fn window_click_tracking_reason() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        "Window click-tracking is not available yet: FrameLite does not map window-origin coordinates into the recorded frame. Screen and Region click sidecars are supported.".to_owned()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "Native click sidecars are currently collected for Windows Screen and Region capture only. Window tracking and native collection on this platform are not implemented yet.".to_owned()
+    }
+}
+
+fn system_loopback_reason(available: bool) -> String {
+    if available {
+        return "A driver/server-exposed loopback or monitor source was detected. Select that source under System Audio.".to_owned();
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        "No DirectShow loopback source is exposed by this driver. WASAPI loopback still needs a native PCM-to-pipe producer and is not silently substituted.".to_owned()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "No PulseAudio/PipeWire .monitor source was listed. Check the Pulse-compatible server and whether a monitor source is exposed.".to_owned()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        "No virtual loopback input was detected. macOS system audio normally needs a virtual device such as BlackHole.".to_owned()
+    }
+    #[cfg(target_os = "android")]
+    {
+        "Desktop loopback enumeration is unavailable on Android; system capture uses the Android MediaProjection flow.".to_owned()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
+    {
+        "System loopback capture is not supported on this platform.".to_owned()
+    }
+}
+
 fn probe_duration(ffmpeg_path: &str, input: &Path) -> Result<f64, String> {
-    let ffmpeg = PathBuf::from(ffmpeg_path);
-    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
-    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = resolve_ffprobe_path(Some(ffmpeg_path))
+        .ok_or_else(|| "ffprobe is not available. Place ffprobe.exe beside ffmpeg.exe or add it to PATH.".to_owned())?;
     let output = Command::new(&probe).args(["-v", "error", "-show_format", "-show_entries", "format=duration",
         "-of", "default=noprint_wrappers=1:nokey=1"]).arg(input).output()
         .map_err(|error| format!("Could not run ffprobe ({}) to read the clip duration: {error}", probe.display()))?;
@@ -502,9 +653,8 @@ fn probe_duration(ffmpeg_path: &str, input: &Path) -> Result<f64, String> {
 }
 
 fn probe_video_keyframes_ms(ffmpeg_path: &str, input: &Path) -> Result<Vec<u64>, String> {
-    let ffmpeg = PathBuf::from(ffmpeg_path);
-    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
-    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = resolve_ffprobe_path(Some(ffmpeg_path))
+        .ok_or_else(|| "ffprobe is not available. Place ffprobe.exe beside ffmpeg.exe or add it to PATH.".to_owned())?;
     let output = Command::new(&probe)
         .args(["-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_frames",
             "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"])
@@ -525,9 +675,8 @@ fn probe_video_keyframes_ms(ffmpeg_path: &str, input: &Path) -> Result<Vec<u64>,
 }
 
 fn probe_audio_stream_count(ffmpeg_path: &str, input: &Path) -> Result<u32, String> {
-    let ffmpeg = PathBuf::from(ffmpeg_path);
-    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
-    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = resolve_ffprobe_path(Some(ffmpeg_path))
+        .ok_or_else(|| "ffprobe is not available. Place ffprobe.exe beside ffmpeg.exe or add it to PATH.".to_owned())?;
     let output = Command::new(&probe)
         .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
         .arg(input).output()
@@ -539,9 +688,8 @@ fn probe_audio_stream_count(ffmpeg_path: &str, input: &Path) -> Result<u32, Stri
 }
 
 fn probe_video_dimensions(ffmpeg_path: &str, input: &Path) -> Result<(u32, u32), String> {
-    let ffmpeg = PathBuf::from(ffmpeg_path);
-    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
-    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = resolve_ffprobe_path(Some(ffmpeg_path))
+        .ok_or_else(|| "ffprobe is not available. Place ffprobe.exe beside ffmpeg.exe or add it to PATH.".to_owned())?;
     let output = Command::new(&probe)
         .args(["-v", "error", "-select_streams", "v:0", "-show_streams", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0"])
         .arg(input)
@@ -672,9 +820,33 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            detect_profile, enumerate_audio_sources, start_recording, stop_recording, list_recordings,
+            detect_profile, runtime_readiness, enumerate_audio_sources, start_recording, stop_recording, list_recordings,
             lossless_trim, lossless_trim_ms, open_editor, load_editor_timeline, export_recording, delete_recording
         ])
         .run(tauri::generate_context!())
         .expect("error while running FrameLite");
+}
+
+#[cfg(test)]
+mod phase5_tests {
+    use super::should_suspend_quick_pill;
+    use clipforge_core::{CaptureProfile, HardwareTier};
+
+    #[test]
+    fn low_overhead_profiles_always_suspend_the_quick_pill_during_capture() {
+        let mut profile = CaptureProfile::software_safe_default(4, None);
+        assert!(should_suspend_quick_pill(&profile));
+
+        profile.tier = HardwareTier::IGpuSafe;
+        profile.suspend_ui_on_record = false;
+        assert!(should_suspend_quick_pill(&profile));
+    }
+
+    #[test]
+    fn dedicated_gpu_profile_keeps_the_quick_pill_visible_by_default() {
+        let mut profile = CaptureProfile::software_safe_default(4, None);
+        profile.tier = HardwareTier::DedicatedGpu;
+        profile.suspend_ui_on_record = false;
+        assert!(!should_suspend_quick_pill(&profile));
+    }
 }

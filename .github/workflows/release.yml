@@ -51,25 +51,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/windows" | Out-Null
           Copy-Item "target/release/clipforge-recorder.exe" "dist/windows/framelite-recorder.exe"
 
-      # Optional download is excluded from normal main pushes to keep CI fast.
-      # The selected Gyan essentials build is static and GPLv3 licensed.
-      - name: Bundle portable FFmpeg (optional)
+      # Optional, checksum-pinned GPLv3 runtime; excluded from routine main pushes.
+      - name: Bundle portable FFmpeg and FFprobe (optional)
         if: github.event_name == 'workflow_dispatch' && inputs.bundle_ffmpeg == true
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials.zip"
-          $extract = Join-Path $env:RUNNER_TEMP "framelite-ffmpeg"
-
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $archive
-          Expand-Archive -Path $archive -DestinationPath $extract -Force
-          $ffmpeg = Get-ChildItem -Path $extract -Filter "ffmpeg.exe" -File -Recurse | Select-Object -First 1
-
-          if ($null -eq $ffmpeg) {
-            throw "The FFmpeg archive did not contain ffmpeg.exe."
-          }
-
-          Copy-Item $ffmpeg.FullName "dist/windows/ffmpeg.exe"
+        run: ./scripts/stage_windows_ffmpeg.ps1
 
       - name: Upload Windows x64 artifact
         uses: actions/upload-artifact@v4
@@ -101,9 +87,20 @@ jobs:
       - name: Check complete Rust workspace
         run: cargo check --workspace
 
+      - name: Stage FFmpeg sidecars for the desktop installer (optional)
+        if: github.event_name == 'workflow_dispatch' && inputs.bundle_ffmpeg == true
+        shell: pwsh
+        run: ./scripts/stage_windows_ffmpeg.ps1 -TauriSidecars
+
       - name: Build Tauri desktop installer
         working-directory: apps/desktop
-        run: npm run tauri -- build --bundles nsis
+        shell: pwsh
+        run: |
+          if ("${{ inputs.bundle_ffmpeg }}" -eq "true") {
+            npm run tauri -- build --bundles nsis --config src-tauri/tauri.ffmpeg.conf.json
+          } else {
+            npm run tauri -- build --bundles nsis
+          }
 
       - name: Upload FrameLite desktop installer
         uses: actions/upload-artifact@v4
@@ -178,18 +175,69 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs:
       - build-windows
+      - build-tauri-windows
+      - build-linux
+      - build-android
+      - build-macos
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download Windows x64 artifact
+      - name: Download portable Windows artifact
         uses: actions/download-artifact@v4
         with:
           name: framelite-windows-x64
-          path: dist/windows
+          path: dist/portable
 
-      - name: Publish release asset
+      - name: Download Tauri desktop installer artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: framelite-desktop-windows-x64
+          path: dist/desktop
+
+      - name: Prepare release assets and notes
+        shell: bash
+        env:
+          BUNDLE_FFMPEG: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_ffmpeg == true }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/release
+          test -f dist/portable/framelite-recorder.exe
+          installer="$(find dist/desktop -maxdepth 1 -type f -name '*.exe' -print -quit)"
+          test -n "$installer"
+          cp "$installer" dist/release/framelite-desktop-windows-x64-setup.exe
+          (cd dist/portable && zip -qr ../release/framelite-windows-x64.zip .)
+
+          cat > dist/release/RELEASE_NOTES.md <<'EOF'
+          ## Windows artifacts
+
+          - framelite-desktop-windows-x64-setup.exe — FrameLite Tauri desktop installer.
+          - framelite-windows-x64.zip — portable Windows x64 recorder package.
+          - Workspace, Linux core, Android ARM64, Android ARMv7, and Windows desktop installer checks passed before publication.
+
+          EOF
+
+          if [[ "$BUNDLE_FFMPEG" == "true" ]]; then
+            cat >> dist/release/RELEASE_NOTES.md <<'EOF'
+          ## Optional bundled FFmpeg runtime — GPLv3
+
+          This release includes ffmpeg.exe and ffprobe.exe from Gyan Doshi's checksum-pinned FFmpeg 9.1 Essentials Windows build. The bundled build is GPLv3-licensed. The packages include the GPLv3 license text, third-party notices, and build metadata. Anyone redistributing a package containing these binaries is responsible for complying with GPLv3, including applicable complete-corresponding-source obligations for the exact build and its included components. See THIRD_PARTY_NOTICES.md and FFMPEG-BUILD-INFO.txt inside the portable package and installed application directory.
+          EOF
+          else
+            cat >> dist/release/RELEASE_NOTES.md <<'EOF'
+          ## FFmpeg runtime
+
+          FFmpeg and FFprobe are not bundled in this release. Install a compatible FFmpeg/FFprobe pair or place them on PATH.
+          EOF
+          fi
+
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/windows/framelite-recorder.exe
+          tag_name: ${{ github.ref_name }}
+          name: FrameLite ${{ github.ref_name }}
+          body_path: dist/release/RELEASE_NOTES.md
+          files: |
+            dist/release/framelite-desktop-windows-x64-setup.exe
+            dist/release/framelite-windows-x64.zip
           fail_on_unmatched_files: true

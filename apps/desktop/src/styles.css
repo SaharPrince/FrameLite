@@ -201,3 +201,20 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: .55; }
   .editor-source-control { width: 100%; align-items: stretch; }
   .editor-recording-select { width: 100%; }
 }
+
+/* Phase 5 runtime diagnostics */
+.readiness-section { margin-top: 10px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,.06); }
+.readiness-statuses { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.readiness-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid rgba(255,255,255,.08); border-radius: 7px; color: #aeb5c3; background: rgba(255,255,255,.035); font-size: 9px; font-weight: 750; }
+.readiness-chip i { width: 6px; height: 6px; border-radius: 50%; background: #e6ac79; box-shadow: 0 0 6px rgba(230,172,121,.35); }
+.readiness-chip.ready { color: #a7dfc1; border-color: rgba(117,213,168,.16); }
+.readiness-chip.ready i { background: #75d5a8; box-shadow: 0 0 6px rgba(117,213,168,.4); }
+.readiness-device-heading { margin-top: 9px; color: #c6d2e5; font-size: 9px; font-weight: 800; }
+.readiness-active-audio { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 5px; color: #a4afc0; font-size: 8px; }
+.readiness-active-audio span { padding: 4px 6px; border-radius: 6px; background: rgba(var(--accent-rgb),.06); }
+.readiness-device-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.readiness-device-list span { padding: 4px 6px; border: 1px solid rgba(255,255,255,.055); border-radius: 6px; color: #858e9d; font-size: 8px; }
+.readiness-explanation { margin-top: 8px; color: #858e9d; font-size: 8px; line-height: 1.5; }
+.readiness-explanation p { margin: 4px 0; }
+.readiness-explanation strong { color: #bbc7d9; }
+.readiness-lock { margin-top: 8px; color: #9cb7d9; font-size: 8px; line-height: 1.45; }
