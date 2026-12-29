@@ -92,6 +92,9 @@ jobs:
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
 
+      - name: Run Linux core tests
+        run: cargo test -p clipforge-core
+
       - name: Build Linux core
         run: cargo build --release -p clipforge-core
 
@@ -129,6 +132,9 @@ jobs:
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
+
+      - name: Run macOS core tests
+        run: cargo test -p clipforge-core
 
       - name: Build macOS core
         run: cargo build --release -p clipforge-core
