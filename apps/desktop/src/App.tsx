@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AudioLines, Check, ChevronDown, CircleHelp, Clock3, Copy, Crop, FileVideo,
@@ -82,6 +83,39 @@ export default function App() {
       .catch((error) => notify("Profile detection failed: " + String(error)));
     refreshRecordings();
     return () => { mounted = false; };
+  }, [notify, refreshRecordings]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let unlistenStarted: (() => void) | undefined;
+    let unlistenStopped: (() => void) | undefined;
+
+    listen<RecordingInfo>("recording-started", (event) => {
+      setRecording(true);
+      setRecordingStartedAt(Date.now());
+      notify(event.payload.profileName + " recording started.");
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else unlistenStarted = unlisten;
+    }).catch((error) => notify(String(error)));
+
+    listen<RecordingInfo>("recording-stopped", (event) => {
+      setRecording(false);
+      setRecordingStartedAt(null);
+      setLastRecording(event.payload);
+      setTrimOpen(false);
+      refreshRecordings();
+      notify("Recording saved. Your preview is ready.");
+    }).then((unlisten) => {
+      if (cancelled) unlisten();
+      else unlistenStopped = unlisten;
+    }).catch((error) => notify(String(error)));
+
+    return () => {
+      cancelled = true;
+      unlistenStarted?.();
+      unlistenStopped?.();
+    };
   }, [notify, refreshRecordings]);
 
   useEffect(() => {
