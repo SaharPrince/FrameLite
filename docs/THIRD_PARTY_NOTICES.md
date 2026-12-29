@@ -4,6 +4,8 @@
 
 The default FrameLite Windows recorder and desktop installer do not download or bundle FFmpeg. When the manual bundle_ffmpeg workflow input is enabled, the Windows packages include ffmpeg.exe and ffprobe.exe from Gyan Doshi's FFmpeg 9.1 Essentials static Windows build.
 
+The bundle is opt-in and defaults to off. For a bundled release, run the workflow manually against the intended `v*` tag and set `bundle_ffmpeg=true`; an ordinary tag push publishes without the optional binaries. The same flag stages the pair for both the portable package and the Tauri desktop installer.
+
 - Build provider and package details: https://www.gyan.dev/ffmpeg/builds/
 - Pinned package: https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip
 - Pinned SHA-256: b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd

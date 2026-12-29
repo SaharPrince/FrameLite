@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
       bundle_ffmpeg:
-        description: "Bundle portable Windows FFmpeg (GPLv3 build; review redistribution obligations)"
+        description: "Bundle FFmpeg and FFprobe in both Windows packages (GPLv3; review redistribution obligations)"
         required: false
         default: false
         type: boolean
