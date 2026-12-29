@@ -1,9 +1,8 @@
 use clipforge_core::{build_ffmpeg_capture_args, CaptureProfile};
-use std::{
-    env,
-    io::{self, Read},
-    process::{self, Command},
-};
+use std::{env, io, process::{self, Command}};
+
+#[cfg(windows)]
+use std::io::BufRead;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -14,7 +13,7 @@ fn main() {
     if launched_without_arguments {
         println!("Press Enter to exit...");
         let mut input = String::new();
-        let _ = io::stdin().read_to_string(&mut input);
+        let _ = io::stdin().read_line(&mut input);
     }
 
     if exit_code != 0 {
