@@ -1,4 +1,6 @@
-use crate::{CaptureProfile, EncoderKind};
+use crate::CaptureProfile;
+#[cfg(target_os = "linux")]
+use crate::EncoderKind;
 use std::path::Path;
 
 /// Build an FFmpeg capture argument vector without spawning a process.
@@ -10,7 +12,7 @@ pub fn build_ffmpeg_capture_args(
 ) -> Vec<String> {
     #[cfg(target_os = "windows")]
     let mut args = {
-        let mut values = vec![
+        let values = vec![
             "-hide_banner".to_owned(),
             "-y".to_owned(),
             "-f".to_owned(),
@@ -71,7 +73,7 @@ pub fn build_ffmpeg_capture_args(
     };
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
-    let mut args: Vec<String> = Vec::new();
+    let args: Vec<String> = Vec::new();
 
     #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
     {
