@@ -191,7 +191,7 @@ fn lossless_trim(input_path: String, output_path: String, start_secs: u64, durat
     let input = validate_recording_file(&input_path)?;
     let output = validate_output_file(&output_path, "mkv")?;
     let profile = CaptureProfile::detect();
-    let ffmpeg = profile.ffmpeg_path.ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let ffmpeg = profile.ffmpeg_path.ok_or_else(|| "FFmpeg is not available. Bundle FFmpeg with the installer or place ffmpeg.exe beside FrameLite.exe (or add it to PATH).".to_owned())?;
     let args = build_ffmpeg_lossless_trim_args(&input.to_string_lossy(), &output.to_string_lossy(), start_secs, duration_secs);
     let status = Command::new(ffmpeg).args(&args).status().map_err(|error| format!("Could not start FFmpeg: {error}"))?;
     if !status.success() { return Err(format!("FFmpeg could not create the trimmed file (exit status {status}).")); }
@@ -205,7 +205,7 @@ fn lossless_trim_ms(input_path: String, output_path: String, start_ms: u64, dura
     let input = validate_recording_file(&input_path)?;
     let output = validate_output_file(&output_path, "mkv")?;
     let profile = CaptureProfile::detect();
-    let ffmpeg = profile.ffmpeg_path.ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let ffmpeg = profile.ffmpeg_path.ok_or_else(|| "FFmpeg is not available. Bundle FFmpeg with the installer or place ffmpeg.exe beside FrameLite.exe (or add it to PATH).".to_owned())?;
     let total_ms = (probe_duration(&ffmpeg, &input)? * 1000.0).floor() as u64;
     if start_ms >= total_ms || start_ms.saturating_add(duration_ms) > total_ms {
         return Err("Trim range extends beyond the source recording duration.".to_owned());
@@ -260,7 +260,7 @@ fn load_editor_timeline(input_path: String) -> Result<EditorTimeline, String> {
     let mut sidecar = recording.clone();
     sidecar.set_extension("sidecar.jsonl");
     let profile = CaptureProfile::detect();
-    let ffmpeg = profile.ffmpeg_path.as_deref().ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let ffmpeg = profile.ffmpeg_path.as_deref().ok_or_else(|| "FFmpeg is not available. Bundle FFmpeg with the installer or place ffmpeg.exe beside FrameLite.exe (or add it to PATH).".to_owned())?;
     let duration_secs = probe_duration(ffmpeg, &recording)?;
     let video_keyframes_ms = probe_video_keyframes_ms(ffmpeg, &recording)?;
     if !sidecar.exists() {
@@ -285,7 +285,7 @@ fn export_recording(
 ) -> Result<String, String> {
     let input = validate_recording_file(&input_path)?;
     let profile = CaptureProfile::detect();
-    let ffmpeg = profile.ffmpeg_path.clone().ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let ffmpeg = profile.ffmpeg_path.clone().ok_or_else(|| "FFmpeg is not available. Bundle FFmpeg with the installer or place ffmpeg.exe beside FrameLite.exe (or add it to PATH).".to_owned())?;
     let export_preset = match preset.as_str() {
         "original" => ExportPreset::Original,
         "youtube_1080p" => ExportPreset::YouTube1080p,
@@ -426,7 +426,7 @@ fn start_recording_inner(
     apply_preset(&mut profile, preset);
     let suspend_ui_on_record = should_suspend_quick_pill(&profile);
     let ffmpeg = profile.ffmpeg_path.as_deref()
-        .ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+        .ok_or_else(|| "FFmpeg is not available. Bundle FFmpeg with the installer or place ffmpeg.exe beside FrameLite.exe (or add it to PATH).".to_owned())?;
     let audio = audio_config_for_selection(&profile, system_audio, microphone, system_device, microphone_device)?;
     let folder = recordings_directory();
     fs::create_dir_all(&folder).map_err(|error| format!("Could not create the recordings folder: {error}"))?;

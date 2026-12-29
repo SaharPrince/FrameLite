@@ -14,7 +14,7 @@ on:
         default: false
         type: boolean
       bundle_ffmpeg:
-        description: "Bundle FFmpeg and FFprobe in both Windows packages (GPLv3; review redistribution obligations)"
+        description: "Bundle FFmpeg and FFprobe beside the Windows app/recorder executables (GPLv3; review redistribution obligations)"
         required: false
         default: false
         type: boolean
@@ -91,6 +91,21 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.bundle_ffmpeg == 'true'
         shell: pwsh
         run: ./scripts/stage_windows_ffmpeg.ps1 -TauriSidecars
+
+      - name: Verify FFmpeg and FFprobe sidecars before NSIS packaging
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bundle_ffmpeg == 'true'
+        shell: pwsh
+        run: |
+          $target = "x86_64-pc-windows-msvc"
+          $sidecars = @(
+            "apps/desktop/src-tauri/binaries/ffmpeg-$target.exe",
+            "apps/desktop/src-tauri/binaries/ffprobe-$target.exe"
+          )
+          foreach ($sidecar in $sidecars) {
+            if (!(Test-Path -LiteralPath $sidecar -PathType Leaf) -or (Get-Item -LiteralPath $sidecar).Length -le 0) {
+              throw "Required Tauri sidecar is missing or empty: $sidecar"
+            }
+          }
 
       - name: Build Tauri desktop installer
         working-directory: apps/desktop
@@ -230,7 +245,7 @@ jobs:
             cat >> dist/release/RELEASE_NOTES.md <<'EOF'
           ## FFmpeg runtime
 
-          FFmpeg and FFprobe are not bundled in this release. Install a compatible FFmpeg/FFprobe pair or place them on PATH.
+          FFmpeg and FFprobe are not bundled in this release. Install a compatible FFmpeg/FFprobe pair, place ffmpeg.exe and ffprobe.exe beside FrameLite.exe, or add them to PATH. To include the verified GPLv3 pair in the NSIS installer and portable package, dispatch this workflow against the release tag with bundle_ffmpeg=true.
           EOF
           fi
 

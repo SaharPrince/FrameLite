@@ -44,8 +44,16 @@ if ($TauriSidecars) {
     $binaryDir = "apps/desktop/src-tauri/binaries"
     $resourceDir = "apps/desktop/src-tauri/resources"
     New-Item -ItemType Directory -Force -Path $binaryDir, $resourceDir | Out-Null
-    Copy-Item $ffmpeg.FullName (Join-Path $binaryDir "ffmpeg-$target.exe")
-    Copy-Item $ffprobe.FullName (Join-Path $binaryDir "ffprobe-$target.exe")
+    $ffmpegSidecar = Join-Path $binaryDir "ffmpeg-$target.exe"
+    $ffprobeSidecar = Join-Path $binaryDir "ffprobe-$target.exe"
+    Copy-Item $ffmpeg.FullName $ffmpegSidecar
+    Copy-Item $ffprobe.FullName $ffprobeSidecar
+    foreach ($sidecar in @($ffmpegSidecar, $ffprobeSidecar)) {
+        if (!(Test-Path -LiteralPath $sidecar -PathType Leaf) -or (Get-Item -LiteralPath $sidecar).Length -le 0) {
+            throw "Tauri sidecar staging failed: $sidecar is missing or empty."
+        }
+    }
+    Write-Host "Verified Tauri sidecars: $ffmpegSidecar and $ffprobeSidecar"
     Copy-Item $licensePath (Join-Path $resourceDir "LICENSE-FFMPEG-GPLv3.txt")
     Copy-Item "docs/THIRD_PARTY_NOTICES.md" (Join-Path $resourceDir "THIRD_PARTY_NOTICES.md")
     Set-Content -Path (Join-Path $resourceDir "FFMPEG-BUILD-INFO.txt") -Value $buildInfo -Encoding utf8

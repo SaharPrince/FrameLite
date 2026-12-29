@@ -2,7 +2,7 @@
 
 ## Optional Windows FFmpeg runtime
 
-The default FrameLite Windows recorder and desktop installer do not download or bundle FFmpeg. When the manual bundle_ffmpeg workflow input is enabled, the Windows packages include ffmpeg.exe and ffprobe.exe from Gyan Doshi's FFmpeg 9.1 Essentials static Windows build.
+The default FrameLite Windows recorder and desktop installer do not download or bundle FFmpeg. When the manual bundle_ffmpeg workflow input is enabled, the Windows packages include ffmpeg.exe and ffprobe.exe from Gyan Doshi's FFmpeg 9.1 Essentials static Windows build. The Tauri NSIS sidecars are staged through bundle.externalBin and installed next to FrameLite.exe, which is the first location checked by FrameLite's runtime resolver.
 
 The bundle is opt-in and defaults to off. For a bundled release, run the workflow manually against the intended `v*` tag and set `bundle_ffmpeg=true`; an ordinary tag push publishes without the optional binaries. The same flag stages the pair for both the portable package and the Tauri desktop installer.
 

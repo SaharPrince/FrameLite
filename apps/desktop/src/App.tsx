@@ -177,7 +177,7 @@ function QuickPillView() {
   const onStart = useCallback(async () => {
     if (!profile) return;
     if (!readiness?.ffmpegAvailable) {
-      notify("FFmpeg is not ready. Add ffmpeg.exe beside FrameLite or to PATH, then refresh runtime readiness.");
+      notify("FFmpeg is not available. Bundle it with the installer or place ffmpeg.exe beside FrameLite.exe, then select Check now in Pro Mode.");
       return;
     }
     try {
@@ -270,6 +270,10 @@ function QuickPillView() {
     getCurrentWindow().startDragging().catch(() => undefined);
   }, []);
 
+  const toggleWindowMaximize = useCallback(() => {
+    getCurrentWindow().toggleMaximize().catch(() => undefined);
+  }, []);
+
   const presetLabel = useMemo(() => ({
     game: "Game", tutorial: "Tutorial", quick_clip: "Quick Clip"
   }[preset]), [preset]);
@@ -281,14 +285,19 @@ function QuickPillView() {
   ];
 
   return (
-    <main className={"app-shell " + (liteTier ? "lite-tier" : "")}>
+    <main className={"app-shell min-w-0 overflow-x-clip " + (liteTier ? "lite-tier" : "")}>
       <motion.section
-        className={"pill-frame " + (liteTier ? "no-glass" : "")}
+        className={"pill-frame min-w-0 " + (liteTier ? "no-glass" : "")}
         initial={reduced ? false : { opacity: 0, y: 12, scale: 0.985 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={motionTransition}
       >
-        <header className="topline" onMouseDown={dragWindow}>
+        <header
+          className="topline min-w-0"
+          onMouseDown={dragWindow}
+          onDoubleClick={toggleWindowMaximize}
+          title="Drag to move · double-click to maximize or restore"
+        >
           <div className="brand-lockup">
             <div className="brand-mark"><AudioLines size={16} strokeWidth={2.2} /></div>
             <div>
@@ -301,15 +310,16 @@ function QuickPillView() {
               <span className="status-dot" />
               {profile?.display_name ?? "Detecting capture mode…"}
             </span>
-            <button className={"icon-button " + (proOpen ? "active" : "")} title="Pro Mode"
+            <button className={"icon-button shrink-0 " + (proOpen ? "active" : "")} title="Pro Mode"
               onMouseDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
               onClick={() => setProOpen((open) => !open)}>
               <Settings2 size={16} />
             </button>
           </div>
         </header>
 
-        <div className="control-grid">
+        <div className="control-grid min-w-0">
           <section className="control-group target-group">
             <div className="control-label">CAPTURE TARGET</div>
             <div className="segmented target-segmented">
@@ -382,7 +392,14 @@ function QuickPillView() {
                 <span className="record-copy"><strong>Stop</strong><small><span className="live-dot" /> {formatTime(elapsed)} · F9</small></span>
               </button>
             ) : (
-              <button className="record-button" onClick={onStart} disabled={!profile || !readiness?.ffmpegAvailable}>
+              <button
+                className="record-button min-w-0"
+                onClick={onStart}
+                disabled={!profile}
+                title={readiness && !readiness.ffmpegAvailable
+                  ? "FFmpeg is missing. Open Pro Mode for the install hint and Check now."
+                  : "Start capture · F9"}
+              >
                 <span className="record-icon"><Play size={15} fill="currentColor" /></span>
                 <span className="record-copy"><strong>Record</strong><small>Start capture · F9</small></span>
               </button>
@@ -409,9 +426,12 @@ function QuickPillView() {
         )}
         {audioDiagnostic && <div className="capture-diagnostic">{audioDiagnostic}</div>}
 
-        <footer className="footline">
-          <span><Sparkles size={12} /> {liteTier ? "Low-overhead mode · effects disabled" : "Ready when you are"}</span>
-          <span className="footline-right"><Clock3 size={12} /> Local recordings · MKV</span>
+        <footer className="footline min-w-0">
+          <span className="footline-status min-w-0">
+            <Sparkles size={12} className="shrink-0" />
+            {liteTier ? "Low-overhead mode · effects disabled" : "Ready when you are"}
+          </span>
+          <span className="footline-right shrink-0"><Clock3 size={12} className="shrink-0" /> Local recordings · MKV</span>
         </footer>
 
         <AnimatePresence>
@@ -470,7 +490,20 @@ function QuickPillView() {
                 <span>{profile?.encoder ?? "Detecting encoder"}</span>
               </div>
               <section className="readiness-section" aria-label="Runtime readiness">
-                <div className="flags-label">RUNTIME READINESS</div>
+                <div className="readiness-heading">
+                  <div className="flags-label">RUNTIME READINESS</div>
+                  <button
+                    className="readiness-check shrink-0"
+                    type="button"
+                    onClick={() => void refreshAudioDevices()}
+                    disabled={audioLoading || recording}
+                    title="Recheck FFmpeg, FFprobe and audio devices"
+                    aria-label="Check runtime readiness"
+                  >
+                    <RefreshCw size={11} className={audioLoading ? "refresh-spinning" : ""} />
+                    {audioLoading ? "Checking…" : "Check now"}
+                  </button>
+                </div>
                 <div className="readiness-statuses">
                   <span className={"readiness-chip " + (readiness ? (readiness.ffmpegAvailable ? "ready" : "missing") : "checking")}>
                     <i /> FFmpeg {readiness ? (readiness.ffmpegAvailable ? "ready" : "missing") : "checking"}
@@ -479,6 +512,19 @@ function QuickPillView() {
                     <i /> FFprobe {readiness ? (readiness.ffprobeAvailable ? "ready" : "missing") : "checking"}
                   </span>
                 </div>
+                {readiness && !readiness.ffmpegAvailable && (
+                  <div className="readiness-hint missing" role="status">
+                    <strong>{readiness.ffmpegPath ? "ffmpeg.exe was found but could not be started." : "ffmpeg.exe was not found."}</strong>
+                    <span>Bundle FFmpeg with the installer, or place ffmpeg.exe next to FrameLite.exe. Keep ffprobe.exe beside it for Editor indexing and export details, then choose Check now.</span>
+                    {readiness.ffmpegPath && <code>{readiness.ffmpegPath}</code>}
+                  </div>
+                )}
+                {readiness?.ffmpegAvailable && !readiness.ffprobeAvailable && (
+                  <div className="readiness-hint missing" role="status">
+                    <strong>FFmpeg is ready, but ffprobe.exe is missing or cannot start.</strong>
+                    <span>Place ffprobe.exe next to ffmpeg.exe or add it to PATH, then choose Check now.</span>
+                  </div>
+                )}
                 <div className="readiness-device-heading">Audio devices · {readiness?.audioBackend ?? "checking"}</div>
                 <div className="readiness-active-audio">
                   <span>System: {systemAudio ? (audioDevices.find((device) => device.id === systemAudioDevice)?.name ?? "not selected") : "off"}</span>
@@ -510,7 +556,13 @@ function QuickPillView() {
         </AnimatePresence>
       </motion.section>
 
-      <div className="bottom-hint"><span className="keycap">F9</span> Start / stop from anywhere <span className="hint-separator">·</span> <CircleHelp size={12} /> Right-click the tray for quick actions</div>
+      <div className="bottom-hint min-w-0">
+        <span className="keycap shrink-0">F9</span>
+        <span>Start / stop from anywhere</span>
+        <span className="hint-separator shrink-0">·</span>
+        <CircleHelp size={12} className="shrink-0" />
+        <span>Right-click the tray for quick actions</span>
+      </div>
       <AnimatePresence>
         {toast && <motion.div className="toast" initial={reduced ? false : { opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 8 }} transition={motionTransition}>
