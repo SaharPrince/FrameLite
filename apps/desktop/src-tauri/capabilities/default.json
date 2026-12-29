@@ -2,6 +2,11 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default permissions for the FrameLite Quick-Pill window",
-  "windows": ["quick-pill"],
-  "permissions": ["core:default"]
+  "windows": [
+    "quick-pill"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-start-dragging"
+  ]
 }
