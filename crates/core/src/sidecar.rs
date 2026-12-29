@@ -52,7 +52,7 @@ impl SidecarWriter {
         serde_json::to_writer(&mut self.writer, event)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         self.writer.write_all(b"\n")?;
-        self.writer.flush()
+        Ok(())
     }
 
     pub fn path(&self) -> &Path {
