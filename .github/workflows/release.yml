@@ -13,6 +13,11 @@ on:
         required: false
         default: false
         type: boolean
+      bundle_ffmpeg:
+        description: "Bundle portable Windows FFmpeg (GPLv3 build; review redistribution obligations)"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -46,11 +51,31 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist/windows" | Out-Null
           Copy-Item "target/release/clipforge-recorder.exe" "dist/windows/framelite-recorder.exe"
 
+      # Optional download is excluded from normal main pushes to keep CI fast.
+      # The selected Gyan essentials build is static and GPLv3 licensed.
+      - name: Bundle portable FFmpeg (optional)
+        if: github.event_name == 'workflow_dispatch' && inputs.bundle_ffmpeg == true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $archive = Join-Path $env:RUNNER_TEMP "ffmpeg-release-essentials.zip"
+          $extract = Join-Path $env:RUNNER_TEMP "framelite-ffmpeg"
+
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath $extract -Force
+          $ffmpeg = Get-ChildItem -Path $extract -Filter "ffmpeg.exe" -File -Recurse | Select-Object -First 1
+
+          if ($null -eq $ffmpeg) {
+            throw "The FFmpeg archive did not contain ffmpeg.exe."
+          }
+
+          Copy-Item $ffmpeg.FullName "dist/windows/ffmpeg.exe"
+
       - name: Upload Windows x64 artifact
         uses: actions/upload-artifact@v4
         with:
           name: framelite-windows-x64
-          path: dist/windows/framelite-recorder.exe
+          path: dist/windows/
           if-no-files-found: error
           retention-days: 30
 
