@@ -205,7 +205,7 @@ fn probe_encoder(ffmpeg_path: &str, codec_name: &str, encoder: EncoderKind) -> b
 #[cfg(not(target_os = "android"))]
 fn hardware_profile(encoder: EncoderKind, ffmpeg_path: String) -> CaptureProfile {
     let (tier, display_name, width, height, fps, suspend_ui_on_record) = match encoder {
-        EncoderKind::NvencH264 | EncoderKind::AmfH264 => (
+        EncoderKind::NvencH264 => (
             HardwareTier::DedicatedGpu,
             "Dedicated GPU Mode (1080p 60fps)",
             1920,
@@ -213,7 +213,7 @@ fn hardware_profile(encoder: EncoderKind, ffmpeg_path: String) -> CaptureProfile
             60,
             false,
         ),
-        EncoderKind::QsvH264 | EncoderKind::VaapiH264 | EncoderKind::VideoToolboxH264 => (
+        EncoderKind::AmfH264 | EncoderKind::QsvH264 | EncoderKind::VaapiH264 | EncoderKind::VideoToolboxH264 => (
             HardwareTier::IGpuSafe,
             "iGPU Safe Mode (720p 30fps)",
             1280,
@@ -271,12 +271,12 @@ mod tests {
         assert_eq!(profile.tier, HardwareTier::SoftwareOnly);
         assert_eq!(profile.encoder, EncoderKind::LibX264Ultrafast);
         assert_eq!((profile.width, profile.height, profile.fps), (1280, 720, 30));
-        assert!(profile.ffmpeg_video_args.windows(2).any(|pair| pair == ["-threads", "4"]));
+        assert!(profile.ffmpeg_video_args.windows(2).any(|pair| pair[0] == "-threads" && pair[1] == "4"));
     }
 
     #[test]
     fn software_profile_uses_at_least_one_thread() {
         let profile = CaptureProfile::software_safe_default(1, None);
-        assert!(profile.ffmpeg_video_args.windows(2).any(|pair| pair == ["-threads", "1"]));
+        assert!(profile.ffmpeg_video_args.windows(2).any(|pair| pair[0] == "-threads" && pair[1] == "1"));
     }
 }
