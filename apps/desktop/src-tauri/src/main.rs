@@ -1,11 +1,17 @@
 use clipforge_core::{
-    build_ffmpeg_capture_args, build_ffmpeg_lossless_trim_args, CaptureProfile, HardwareTier,
+    build_ffmpeg_capture_args_with_target_and_audio,
+    build_ffmpeg_export_args,
+    build_ffmpeg_lossless_trim_args,
+    build_ffmpeg_lossless_trim_args_ms,
+    enumerate_audio_devices,
+    AudioCaptureConfig, AudioDevice, AudioInput, AudioTrack, BackgroundPreset,
+    CaptureProfile, CaptureTarget, ExportPreset, HardwareTier, SidecarTimeline, ZoomKeyframe,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::Mutex,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -21,11 +27,10 @@ use tauri_plugin_global_shortcut::ShortcutState;
 use clipforge_core::{CursorEventCollector, SidecarWriter};
 
 const QUICK_PILL: &str = "quick-pill";
+const EDITOR_WINDOW: &str = "editor";
 
 #[derive(Default)]
-struct AppState {
-    recording: Mutex<Option<RecordingSession>>,
-}
+struct AppState { recording: Mutex<Option<RecordingSession>> }
 
 struct RecordingSession {
     child: Child,
@@ -46,11 +51,30 @@ struct RecordingInfo {
     created_at: u64,
     duration_secs: u64,
     profile_name: String,
+    warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaptureRegion { x: i32, y: i32, width: u32, height: u32 }
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EditorTimeline {
+    has_sidecar: bool,
+    event_count: usize,
+    duration_secs: f64,
+    video_keyframes_ms: Vec<u64>,
+    keyframes: Vec<ZoomKeyframe>,
 }
 
 #[tauri::command]
-fn detect_profile() -> CaptureProfile {
-    CaptureProfile::detect()
+fn detect_profile() -> CaptureProfile { CaptureProfile::detect() }
+
+#[tauri::command]
+fn enumerate_audio_sources() -> Result<clipforge_core::AudioDeviceEnumeration, String> {
+    let profile = CaptureProfile::detect();
+    enumerate_audio_devices(profile.ffmpeg_path.as_deref())
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -61,8 +85,18 @@ fn start_recording(
     system_audio: bool,
     microphone: bool,
     preset: String,
+    system_audio_device: Option<String>,
+    microphone_device: Option<String>,
+    window_title: Option<String>,
+    window_handle: Option<String>,
+    window_id: Option<String>,
+    region: Option<CaptureRegion>,
 ) -> Result<RecordingInfo, String> {
-    start_recording_inner(&app, state.inner(), &target, system_audio, microphone, &preset)
+    start_recording_inner(
+        &app, state.inner(), &target, system_audio, microphone, &preset,
+        system_audio_device.as_deref(), microphone_device.as_deref(),
+        window_title.as_deref(), window_handle.as_deref(), window_id.as_deref(), region,
+    )
 }
 
 #[tauri::command]
@@ -73,96 +107,150 @@ fn stop_recording(app: AppHandle, state: State<'_, AppState>) -> Result<Recordin
 #[tauri::command]
 fn list_recordings() -> Result<Vec<RecordingInfo>, String> {
     let folder = recordings_directory();
-    if !folder.exists() {
-        return Ok(Vec::new());
-    }
-
+    if !folder.exists() { return Ok(Vec::new()); }
     let mut items = Vec::new();
     for entry in fs::read_dir(&folder).map_err(|error| error.to_string())? {
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
-        if !path.is_file()
-            || !path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mkv"))
-        {
-            continue;
-        }
-
+        if !path.is_file() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mkv")) { continue; }
         let metadata = entry.metadata().map_err(|error| error.to_string())?;
-        let created_at = metadata
-            .modified()
-            .ok()
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_secs())
-            .unwrap_or_default();
-        let file_name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-
+        let created_at = metadata.modified().ok().and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs()).unwrap_or_default();
         items.push(RecordingInfo {
             path: path.to_string_lossy().into_owned(),
-            file_name,
-            created_at,
-            duration_secs: 0,
-            profile_name: "Saved recording".to_owned(),
+            file_name: path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+            created_at, duration_secs: 0, profile_name: "Saved recording".to_owned(), warning: None,
         });
     }
-
     items.sort_by(|left, right| right.created_at.cmp(&left.created_at));
     Ok(items)
 }
 
 #[tauri::command(rename_all = "camelCase")]
-fn lossless_trim(
-    input_path: String,
-    output_path: String,
-    start_secs: u64,
-    duration_secs: Option<u32>,
-) -> Result<String, String> {
-    let input = PathBuf::from(&input_path);
-    if !input.is_file() {
-        return Err("The source recording could not be found.".to_owned());
-    }
-
+fn lossless_trim(input_path: String, output_path: String, start_secs: u64, duration_secs: Option<u32>) -> Result<String, String> {
+    let input = validate_recording_file(&input_path)?;
+    let output = validate_output_file(&output_path, "mkv")?;
     let profile = CaptureProfile::detect();
-    let ffmpeg = profile
-        .ffmpeg_path
-        .ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
-    let args = build_ffmpeg_lossless_trim_args(
-        &input_path,
-        &output_path,
-        start_secs,
-        duration_secs,
-    );
+    let ffmpeg = profile.ffmpeg_path.ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let args = build_ffmpeg_lossless_trim_args(&input.to_string_lossy(), &output.to_string_lossy(), start_secs, duration_secs);
+    let status = Command::new(ffmpeg).args(&args).status().map_err(|error| format!("Could not start FFmpeg: {error}"))?;
+    if !status.success() { return Err(format!("FFmpeg could not create the trimmed file (exit status {status}).")); }
+    Ok(output.to_string_lossy().into_owned())
+}
+#[tauri::command(rename_all = "camelCase")]
+fn lossless_trim_ms(input_path: String, output_path: String, start_ms: u64, duration_ms: u64) -> Result<String, String> {
+    let input = validate_recording_file(&input_path)?;
+    let output = validate_output_file(&output_path, "mkv")?;
+    let profile = CaptureProfile::detect();
+    let ffmpeg = profile.ffmpeg_path.ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let args = build_ffmpeg_lossless_trim_args_ms(&input.to_string_lossy(), &output.to_string_lossy(), start_ms, duration_ms);
+    let status = Command::new(ffmpeg).args(&args).status().map_err(|error| format!("Could not start FFmpeg: {error}"))?;
+    if !status.success() { return Err(format!("FFmpeg could not create the trimmed file (exit status {status}).")); }
+    Ok(output.to_string_lossy().into_owned())
+}
 
-    let status = Command::new(ffmpeg)
-        .args(&args)
-        .status()
-        .map_err(|error| format!("Could not start FFmpeg: {error}"))?;
 
-    if !status.success() {
-        return Err(format!("FFmpeg could not create the trimmed file (exit status {status})."));
+#[tauri::command]
+fn open_editor(app: AppHandle, path: String) -> Result<(), String> {
+    validate_recording_file(&path)?;
+    let window = app.get_webview_window(EDITOR_WINDOW).ok_or_else(|| "The FrameLite Editor window is not configured.".to_owned())?;
+    window.show().map_err(|error| format!("Could not show the Editor: {error}"))?;
+    window.set_focus().map_err(|error| format!("Could not focus the Editor: {error}"))?;
+    let _ = app.emit_to(EDITOR_WINDOW, "editor-open-recording", path);
+    Ok(())
+}
+
+#[tauri::command(rename_all = "camelCase")]
+fn load_editor_timeline(input_path: String) -> Result<EditorTimeline, String> {
+    let recording = validate_recording_file(&input_path)?;
+    let mut sidecar = recording.clone();
+    sidecar.set_extension("sidecar.jsonl");
+    let profile = CaptureProfile::detect();
+    let ffmpeg = profile.ffmpeg_path.as_deref().ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let duration_secs = probe_duration(ffmpeg, &recording)?;
+    let video_keyframes_ms = probe_video_keyframes_ms(ffmpeg, &recording)?;
+    if !sidecar.exists() {
+        return Ok(EditorTimeline {
+            has_sidecar: false, event_count: 0, duration_secs, video_keyframes_ms, keyframes: Vec::new(),
+        });
     }
+    let (source_width, source_height) = probe_video_dimensions(ffmpeg, &recording)?;
+    let timeline = SidecarTimeline::from_path(&sidecar).map_err(|error| format!("Could not parse the cursor sidecar: {error}"))?;
+    let event_count = timeline.events().len();
+    let keyframes = timeline.auto_zoom_keyframes(source_width, source_height);
+    Ok(EditorTimeline { has_sidecar: true, event_count, duration_secs, video_keyframes_ms, keyframes })
+}
 
-    Ok(output_path)
+#[tauri::command(rename_all = "camelCase")]
+fn export_recording(
+    input_path: String,
+    preset: String,
+    background: String,
+    wallpaper_path: Option<String>,
+    auto_zoom: bool,
+) -> Result<String, String> {
+    let input = validate_recording_file(&input_path)?;
+    let profile = CaptureProfile::detect();
+    let ffmpeg = profile.ffmpeg_path.clone().ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let export_preset = match preset.as_str() {
+        "original" => ExportPreset::Original,
+        "youtube_1080p" => ExportPreset::YouTube1080p,
+        "discord_25mb" => ExportPreset::Discord25Mb,
+        "discord_10mb" => ExportPreset::Discord10Mb,
+        _ => return Err("Unknown export preset. Choose Original, YouTube 1080p, Discord 25 MB, or Discord 10 MB.".to_owned()),
+    };
+    let duration = if matches!(export_preset, ExportPreset::Discord25Mb | ExportPreset::Discord10Mb) {
+        probe_duration(&ffmpeg, &input)?
+    } else {
+        1.0
+    };
+    let background_preset = if matches!(export_preset, ExportPreset::Original) {
+        BackgroundPreset::None
+    } else {
+        match background.as_str() {
+            "none" => BackgroundPreset::None,
+            "blur" => BackgroundPreset::Blur,
+            "gradient" => BackgroundPreset::Gradient,
+            "wallpaper" => {
+                let path = wallpaper_path.as_deref().filter(|path| !path.trim().is_empty())
+                    .ok_or_else(|| "Choose a wallpaper image before exporting.".to_owned())?;
+                let path = PathBuf::from(path).canonicalize().map_err(|error| format!("Could not open the wallpaper image: {error}"))?;
+                if !path.is_file() { return Err("The selected wallpaper is not a file.".to_owned()); }
+                BackgroundPreset::Wallpaper(path.to_string_lossy().into_owned())
+            }
+            _ => return Err("Unknown background preset. Choose Blur, Gradient, Wallpaper, or None.".to_owned()),
+        }
+    };
+    let mut sidecar = input.clone();
+    sidecar.set_extension("sidecar.jsonl");
+    let keyframes = if auto_zoom && !matches!(export_preset, ExportPreset::Original) && sidecar.is_file() {
+        let (source_width, source_height) = probe_video_dimensions(&ffmpeg, &input)?;
+        SidecarTimeline::from_path(&sidecar).map_err(|error| format!("Could not parse the cursor sidecar: {error}"))?
+            .auto_zoom_keyframes(source_width, source_height)
+    } else { Vec::<ZoomKeyframe>::new() };
+
+    let stem = input.file_stem().unwrap_or_default().to_string_lossy();
+    let suffix = match export_preset {
+        ExportPreset::Original => "original",
+        ExportPreset::YouTube1080p => "youtube-1080p",
+        ExportPreset::Discord25Mb => "discord-25mb",
+        ExportPreset::Discord10Mb => "discord-10mb",
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_millis();
+    let extension = if matches!(export_preset, ExportPreset::Original) { "mkv" } else { "mp4" };
+    let output = recordings_directory().join(format!("{stem}.{suffix}-{now}.{extension}"));
+    let args = build_ffmpeg_export_args(
+        &input.to_string_lossy(), &output.to_string_lossy(), duration, profile.fps,
+        export_preset, &background_preset, auto_zoom, &keyframes,
+    )?;
+    let status = Command::new(ffmpeg).args(&args).status().map_err(|error| format!("Could not start the export: {error}"))?;
+    if !status.success() { return Err(format!("FFmpeg export failed with status {status}. The source recording was not changed.")); }
+    Ok(output.to_string_lossy().into_owned())
 }
 
 #[tauri::command]
 fn delete_recording(path: String) -> Result<(), String> {
-    let requested = PathBuf::from(&path);
-    if !requested.is_file()
-        || !requested.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mkv"))
-    {
-        return Err("Only existing FrameLite MKV recordings can be deleted.".to_owned());
-    }
-
-    let base = recordings_directory()
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve the recordings folder: {error}"))?;
-    let canonical = requested
-        .canonicalize()
-        .map_err(|error| format!("Could not resolve the recording: {error}"))?;
-    if canonical.parent() != Some(base.as_path()) {
-        return Err("The selected file is outside the FrameLite recordings folder.".to_owned());
-    }
-
+    let canonical = validate_recording_file(&path)?;
     fs::remove_file(&canonical).map_err(|error| error.to_string())?;
     let mut sidecar = canonical;
     sidecar.set_extension("sidecar.jsonl");
@@ -170,219 +258,302 @@ fn delete_recording(path: String) -> Result<(), String> {
     Ok(())
 }
 
-fn start_recording_inner(
-    app: &AppHandle,
-    state: &AppState,
-    target: &str,
-    system_audio: bool,
-    microphone: bool,
-    preset: &str,
-) -> Result<RecordingInfo, String> {
-    if target != "screen" {
-        return Err("Window and Region capture need OS-specific selectors and are not enabled yet. Choose Screen for this build.".to_owned());
+fn capture_target_from_request(
+    target: &str, title: Option<&str>, handle: Option<&str>, window_id: Option<&str>, region: Option<CaptureRegion>,
+) -> Result<CaptureTarget, String> {
+    match target {
+        "screen" => Ok(CaptureTarget::Screen),
+        "window" => Ok(CaptureTarget::Window {
+            title: title.map(str::to_owned), handle: handle.map(str::to_owned), window_id: window_id.map(str::to_owned),
+        }),
+        "region" => {
+            let region = region.ok_or_else(|| "Region capture needs x, y, width, and height. Set a valid crop rectangle.".to_owned())?;
+            Ok(CaptureTarget::Region { x: region.x, y: region.y, width: region.width, height: region.height, display: None })
+        }
+        _ => Err("Unknown capture target. Choose Screen, Window, or Region.".to_owned()),
     }
-    if system_audio || microphone {
-        return Err("Audio toggles are scaffolded, but native device discovery/capture is not connected yet. Turn off audio inputs for screen-only recording.".to_owned());
-    }
+}
 
-    let mut active = state
-        .recording
-        .lock()
-        .map_err(|_| "Recording state is unavailable.".to_owned())?;
-    if active.is_some() {
-        return Err("A recording is already running.".to_owned());
+fn audio_config_for_selection(
+    profile: &CaptureProfile, system_audio: bool, microphone: bool,
+    system_device: Option<&str>, microphone_device: Option<&str>,
+) -> Result<Option<AudioCaptureConfig>, String> {
+    if !system_audio && !microphone { return Ok(None); }
+    let enumeration = enumerate_audio_devices(profile.ffmpeg_path.as_deref())?;
+    let mut tracks = Vec::new();
+    if system_audio {
+        let selected = system_device.ok_or_else(|| "System Audio is enabled. Select an available system-output/loopback source first.".to_owned())?;
+        tracks.push(audio_track(&enumeration.devices, selected, "System Audio")?);
     }
+    if microphone {
+        let selected = microphone_device.ok_or_else(|| "Microphone is enabled. Select an available microphone first.".to_owned())?;
+        tracks.push(audio_track(&enumeration.devices, selected, "Microphone")?);
+    }
+    if tracks.len() == 2 && tracks[0].input == tracks[1].input {
+        return Err("System Audio and Microphone must use different devices to keep separate MKV tracks.".to_owned());
+    }
+    Ok(Some(AudioCaptureConfig::new(tracks)))
+}
+
+fn audio_track(devices: &[AudioDevice], selected_id: &str, title: &str) -> Result<AudioTrack, String> {
+    let device = devices.iter().find(|device| device.id == selected_id)
+        .ok_or_else(|| format!("The selected {title} device is no longer available. Refresh the device list and select it again."))?;
+    if title == "System Audio" && !device.is_system_output {
+        return Err(format!("'{}' is not identified as an output-monitor/loopback device. Select a system monitor source (for example a .monitor source on Linux or Stereo Mix on Windows). WASAPI loopback is not wired without a native PCM producer.", device.name));
+    }
+    if title == "Microphone" && device.is_system_output {
+        return Err(format!("'{}' is an output-monitor source, not a microphone. Choose a microphone input.", device.name));
+    }
+    #[cfg(target_os = "windows")]
+    let input = AudioInput::WindowsDirectShow { device: device.id.clone() };
+    #[cfg(target_os = "linux")]
+    let input = AudioInput::LinuxPulseAudio { source: device.id.clone() };
+    #[cfg(target_os = "macos")]
+    let input = AudioInput::MacOsAvFoundation { audio_device: device.id.clone() };
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    return Err(format!("Audio input '{}' is not supported by this desktop build.", device.name));
+    #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
+    Ok(AudioTrack::new(input).with_title(title))
+}
+
+fn start_recording_inner(
+    app: &AppHandle, state: &AppState, target_name: &str, system_audio: bool, microphone: bool, preset: &str,
+    system_device: Option<&str>, microphone_device: Option<&str>,
+    window_title: Option<&str>, window_handle: Option<&str>, window_id: Option<&str>, region: Option<CaptureRegion>,
+) -> Result<RecordingInfo, String> {
+    let target = capture_target_from_request(target_name, window_title, window_handle, window_id, region)?;
+    let mut active = state.recording.lock().map_err(|_| "Recording state is unavailable.".to_owned())?;
+    if active.is_some() { return Err("A recording is already running.".to_owned()); }
 
     let mut profile = CaptureProfile::detect();
     apply_preset(&mut profile, preset);
-    let ffmpeg = profile
-        .ffmpeg_path
-        .as_deref()
+    let ffmpeg = profile.ffmpeg_path.as_deref()
         .ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
-
+    let audio = audio_config_for_selection(&profile, system_audio, microphone, system_device, microphone_device)?;
     let folder = recordings_directory();
-    fs::create_dir_all(&folder)
-        .map_err(|error| format!("Could not create the recordings folder: {error}"))?;
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?
-        .as_millis() as u64;
+    fs::create_dir_all(&folder).map_err(|error| format!("Could not create the recordings folder: {error}"))?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_millis() as u64;
     let output_path = folder.join(format!("FrameLite-{now}.mkv"));
     let output_string = output_path.to_string_lossy().into_owned();
-    let args = build_ffmpeg_capture_args(&profile, &output_string, None);
-    if args.is_empty() {
-        return Err("Screen capture is not supported on this desktop platform.".to_owned());
+    let args = build_ffmpeg_capture_args_with_target_and_audio(&profile, &output_string, None, &target, audio.as_ref())?;
+    if !matches!(&target, CaptureTarget::Screen) || audio.is_some() {
+        preflight_capture_setup(ffmpeg, &profile, &target, audio.as_ref())?;
     }
 
-    let mut child = Command::new(ffmpeg)
-        .args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|error| format!("Could not start FFmpeg: {error}"))?;
+    let mut child = Command::new(ffmpeg).args(&args).stdin(Stdio::piped()).stdout(Stdio::null())
+        .stderr(Stdio::inherit()).spawn().map_err(|error| format!("Could not start FFmpeg: {error}"))?;
     let stdin = child.stdin.take();
 
     #[cfg(windows)]
-    let cursor_collector = match SidecarWriter::for_recording(&output_path) {
-        Ok(writer) => match CursorEventCollector::start(writer) {
-            Ok(collector) => Some(collector),
-            Err(error) => {
-                eprintln!("FrameLite cursor collection unavailable: {error}");
-                None
+    let (cursor_collector, sidecar_warning) = if matches!(&target, CaptureTarget::Window { .. }) {
+        (None, Some("Click tracking for Window capture is not available yet; Auto-Zoom will be disabled for this clip.".to_owned()))
+    } else {
+        match SidecarWriter::for_recording(&output_path) {
+            Ok(writer) => {
+                let collector_result = match &target {
+                    CaptureTarget::Region { x, y, width, height, .. } => CursorEventCollector::start_with_region(writer, *x, *y, *width, *height),
+                    _ => CursorEventCollector::start(writer),
+                };
+                match collector_result {
+                    Ok(collector) => (Some(collector), None),
+                    Err(error) => (None, Some(format!("Cursor sidecar unavailable: {error}"))),
+                }
             }
-        },
-        Err(error) => {
-            eprintln!("Could not create the cursor sidecar: {error}");
-            None
+            Err(error) => (None, Some(format!("Could not create the cursor sidecar: {error}"))),
         }
     };
+    #[cfg(not(windows))]
+    let sidecar_warning: Option<String> = None;
 
     if profile.suspend_ui_on_record {
         if let Some(window) = app.get_webview_window(QUICK_PILL) {
             if let Err(error) = window.hide() {
-                let _ = child.kill();
-                let _ = child.wait();
+                let _ = child.kill(); let _ = child.wait();
                 #[cfg(windows)]
-                if let Some(collector) = cursor_collector {
-                    let _ = collector.stop();
-                }
+                if let Some(collector) = cursor_collector { let _ = collector.stop(); }
                 return Err(format!("Could not suspend the Quick-Pill for low-overhead recording: {error}"));
             }
         }
     }
 
-    let file_name = output_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let info = RecordingInfo {
         path: output_string,
-        file_name,
-        created_at: now,
-        duration_secs: 0,
-        profile_name: profile.display_name.clone(),
+        file_name: output_path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        created_at: now, duration_secs: 0, profile_name: profile.display_name.clone(), warning: sidecar_warning,
     };
-
     *active = Some(RecordingSession {
-        child,
-        stdin,
-        output_path,
-        started_at: Instant::now(),
-        profile_name: profile.display_name,
+        child, stdin, output_path, started_at: Instant::now(), profile_name: profile.display_name,
         suspend_ui_on_record: profile.suspend_ui_on_record,
         #[cfg(windows)]
         cursor_collector,
     });
     let _ = app.emit("recording-started", &info);
-
     Ok(info)
 }
 
 fn stop_recording_inner(app: &AppHandle, state: &AppState) -> Result<RecordingInfo, String> {
     let mut session = {
-        let mut active = state
-            .recording
-            .lock()
-            .map_err(|_| "Recording state is unavailable.".to_owned())?;
+        let mut active = state.recording.lock().map_err(|_| "Recording state is unavailable.".to_owned())?;
         active.take().ok_or_else(|| "There is no active recording.".to_owned())?
     };
-
     if let Some(mut stdin) = session.stdin.take() {
         // FFmpeg's interactive quit command finalizes the Matroska index.
-        let _ = stdin.write_all(b"q\\n");
+        let _ = stdin.write_all(b"q\n");
     }
-
     let status_result = session.child.wait();
-
     #[cfg(windows)]
-    let cursor_result = match session.cursor_collector.take() {
-        Some(collector) => collector.stop(),
-        None => Ok(()),
-    };
+    let cursor_result = match session.cursor_collector.take() { Some(collector) => collector.stop(), None => Ok(()) };
 
-    // Always restore the Quick-Pill, including when FFmpeg or sidecar finalization fails.
+    // Restore regardless of process or sidecar errors, but preserve the original
+    // low-overhead behavior throughout the active recording.
     if let Some(window) = app.get_webview_window(QUICK_PILL) {
         let _ = window.show();
         let _ = window.set_focus();
     }
-
-    let status = status_result
-        .map_err(|error| format!("Could not wait for FFmpeg: {error}"))?;
+    let status = status_result.map_err(|error| format!("Could not wait for FFmpeg: {error}"))?;
     #[cfg(windows)]
-    cursor_result.map_err(|error| format!("Could not flush cursor events: {error}"))?;
-
-    let file_name = session.output_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-    let created_at = fs::metadata(&session.output_path)
-        .ok()
-        .and_then(|metadata| metadata.modified().ok())
-        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_secs())
-        .unwrap_or_default();
+    let sidecar_warning = cursor_result.err().map(|error| format!("Recording saved, but cursor sidecar finalization failed: {error}"));
+    #[cfg(not(windows))]
+    let sidecar_warning: Option<String> = None;
 
     let info = RecordingInfo {
         path: session.output_path.to_string_lossy().into_owned(),
-        file_name,
-        created_at,
+        file_name: session.output_path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        created_at: fs::metadata(&session.output_path).ok().and_then(|m| m.modified().ok())
+            .and_then(|m| m.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or_default(),
         duration_secs: session.started_at.elapsed().as_secs(),
-        profile_name: session.profile_name,
+        profile_name: session.profile_name, warning: sidecar_warning,
     };
     let _ = app.emit("recording-stopped", &info);
-
-    if !status.success() {
-        return Err(format!("FFmpeg stopped with exit status {status}. The output file may still be recoverable."));
-    }
-
+    if !status.success() { return Err(format!("FFmpeg stopped with exit status {status}. The output file may still be recoverable.")); }
     Ok(info)
 }
 
-fn apply_preset(profile: &mut CaptureProfile, preset: &str) {
-    // Never raise software-only or iGPU-safe captures above the safe 720p30 tier.
-    if profile.tier == HardwareTier::SoftwareOnly || profile.tier == HardwareTier::IGpuSafe {
-        profile.width = 1280;
-        profile.height = 720;
-        profile.fps = 30;
-        return;
+fn preflight_capture_setup(
+    ffmpeg_path: &str, profile: &CaptureProfile, target: &CaptureTarget, audio: Option<&AudioCaptureConfig>,
+) -> Result<(), String> {
+    // Build the same validated input pipeline, then replace the output with a
+    // single null frame. This catches stale window titles/handles before the
+    // live recording starts and before suspend_ui_on_record hides the Quick-Pill.
+    let mut args = build_ffmpeg_capture_args_with_target_and_audio(profile, "framelite-setup-probe.mkv", Some(1), target, audio)?;
+    if args.len() < 3 || args[args.len() - 3] != "-f" || args[args.len() - 2] != "matroska" {
+        return Err("Could not construct a safe capture setup validation command.".to_owned());
     }
+    args.truncate(args.len() - 3);
+    args.extend(["-frames:v".to_owned(), "1".to_owned(), "-f".to_owned(), "null".to_owned(), "-".to_owned()]);
+    let output = Command::new(ffmpeg_path).args(["-loglevel", "error"]).args(&args).output()
+        .map_err(|error| format!("Could not validate the selected video/audio capture inputs: {error}"))?;
+    if !output.status.success() {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(format!("The selected capture input could not be opened. Check the window title/handle/X11 id or crop rectangle, and verify the selected audio devices are still connected. FFmpeg: {detail}"));
+    }
+    Ok(())
+}
 
-    match preset {
-        "game" => {
-            profile.width = 1920;
-            profile.height = 1080;
-            profile.fps = 60;
-        }
-        "tutorial" => {
-            profile.width = 1920;
-            profile.height = 1080;
-            profile.fps = 30;
-        }
-        _ => {
-            profile.width = 1280;
-            profile.height = 720;
-            profile.fps = 30;
-        }
+fn probe_duration(ffmpeg_path: &str, input: &Path) -> Result<f64, String> {
+    let ffmpeg = PathBuf::from(ffmpeg_path);
+    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let output = Command::new(&probe).args(["-v", "error", "-show_format", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1"]).arg(input).output()
+        .map_err(|error| format!("Could not run ffprobe ({}) to read the clip duration: {error}", probe.display()))?;
+    if !output.status.success() { return Err(format!("ffprobe could not read the recording: {}", String::from_utf8_lossy(&output.stderr).trim())); }
+    String::from_utf8_lossy(&output.stdout).trim().parse::<f64>()
+        .map_err(|_| "ffprobe returned an invalid media duration; try reopening the clip after recording finishes.".to_owned())
+}
+
+fn probe_video_keyframes_ms(ffmpeg_path: &str, input: &Path) -> Result<Vec<u64>, String> {
+    let ffmpeg = PathBuf::from(ffmpeg_path);
+    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let output = Command::new(&probe)
+        .args(["-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_frames",
+            "-show_entries", "frame=best_effort_timestamp_time", "-of", "csv=p=0"])
+        .arg(input)
+        .output()
+        .map_err(|error| format!("Could not run ffprobe ({}) to index video keyframes: {error}", probe.display()))?;
+    if !output.status.success() {
+        return Err(format!("ffprobe could not index video keyframes: {}", String::from_utf8_lossy(&output.stderr).trim()));
     }
+    let mut timestamps = String::from_utf8_lossy(&output.stdout).lines()
+        .filter_map(|line| line.trim().parse::<f64>().ok())
+        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
+        .map(|seconds| (seconds * 1000.0).round() as u64)
+        .collect::<Vec<_>>();
+    timestamps.sort_unstable();
+    timestamps.dedup();
+    Ok(timestamps)
+}
+
+fn probe_video_dimensions(ffmpeg_path: &str, input: &Path) -> Result<(u32, u32), String> {
+    let ffmpeg = PathBuf::from(ffmpeg_path);
+    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let output = Command::new(&probe)
+        .args(["-v", "error", "-select_streams", "v:0", "-show_streams", "-show_entries", "stream=width,height", "-of", "csv=s=x:p=0"])
+        .arg(input)
+        .output()
+        .map_err(|error| format!("Could not run ffprobe ({}) to read the video dimensions: {error}", probe.display()))?;
+    if !output.status.success() {
+        return Err(format!("ffprobe could not read the recording dimensions: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    let dimensions = String::from_utf8_lossy(&output.stdout);
+    let (width, height) = dimensions.trim().split_once('x')
+        .ok_or_else(|| "ffprobe returned invalid video dimensions.".to_owned())?;
+    let width = width.parse::<u32>().map_err(|_| "ffprobe returned an invalid video width.".to_owned())?;
+    let height = height.parse::<u32>().map_err(|_| "ffprobe returned an invalid video height.".to_owned())?;
+    if width == 0 || height == 0 { return Err("ffprobe returned zero-sized video dimensions.".to_owned()); }
+    Ok((width, height))
+}
+
+fn validate_recording_file(path: &str) -> Result<PathBuf, String> {
+    let requested = PathBuf::from(path);
+    if !requested.is_file() || !requested.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("mkv")) {
+        return Err("Only existing FrameLite MKV recordings can be edited.".to_owned());
+    }
+    let base = recordings_directory().canonicalize().map_err(|error| format!("Could not resolve the recordings folder: {error}"))?;
+    let canonical = requested.canonicalize().map_err(|error| format!("Could not resolve the recording: {error}"))?;
+    if canonical.parent() != Some(base.as_path()) { return Err("The selected file is outside the FrameLite recordings folder.".to_owned()); }
+    Ok(canonical)
+}
+
+fn validate_output_file(path: &str, extension: &str) -> Result<PathBuf, String> {
+    let requested = PathBuf::from(path);
+    if !requested.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) {
+        return Err(format!("The output file must use the .{extension} extension."));
+    }
+    let base = recordings_directory().canonicalize().map_err(|error| format!("Could not resolve the recordings folder: {error}"))?;
+    let parent = requested.parent().unwrap_or_else(|| Path::new(".")).canonicalize()
+        .map_err(|error| format!("Could not resolve the output folder: {error}"))?;
+    if parent != base { return Err("The output file must stay inside the FrameLite recordings folder.".to_owned()); }
+    Ok(requested)
 }
 
 fn recordings_directory() -> PathBuf {
-    let base = std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
+    let base = std::env::var_os("USERPROFILE").map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     base.join("Videos").join("FrameLite")
 }
 
+fn apply_preset(profile: &mut CaptureProfile, preset: &str) {
+    if profile.tier == HardwareTier::SoftwareOnly || profile.tier == HardwareTier::IGpuSafe {
+        profile.width = 1280; profile.height = 720; profile.fps = 30; return;
+    }
+    match preset {
+        "game" => { profile.width = 1920; profile.height = 1080; profile.fps = 60; }
+        "tutorial" => { profile.width = 1920; profile.height = 1080; profile.fps = 30; }
+        _ => { profile.width = 1280; profile.height = 720; profile.fps = 30; }
+    }
+}
+
 fn toggle_recording(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let is_recording = state
-        .recording
-        .lock()
-        .map(|active| active.is_some())
-        .unwrap_or(false);
-
+    let is_recording = state.recording.lock().map(|active| active.is_some()).unwrap_or(false);
     if is_recording {
-        if let Err(error) = stop_recording_inner(app, state.inner()) {
-            eprintln!("FrameLite stop recording failed: {error}");
-        }
-    } else if let Err(error) = start_recording_inner(app, state.inner(), "screen", false, false, "quick_clip") {
+        if let Err(error) = stop_recording_inner(app, state.inner()) { eprintln!("FrameLite stop recording failed: {error}"); }
+    } else if let Err(error) = start_recording_inner(app, state.inner(), "screen", false, false, "quick_clip",
+        None, None, None, None, None, None) {
         eprintln!("FrameLite start recording failed: {error}");
     }
 }
@@ -391,70 +562,47 @@ fn create_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let start = MenuItem::with_id(app, "start-recording", "Start Recording", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop-recording", "Stop Recording", true, None::<&str>)?;
     let show = MenuItem::with_id(app, "show-quick-pill", "Show Quick-Pill", true, None::<&str>)?;
+    let edit = MenuItem::with_id(app, "open-editor", "Open Editor", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit FrameLite", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&start, &stop, &show, &quit])?;
-    let icon = app.default_window_icon().cloned().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "FrameLite tray icon is missing")
-    })?;
+    let menu = Menu::with_items(app, &[&start, &stop, &show, &edit, &quit])?;
+    let icon = app.default_window_icon().cloned().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "FrameLite tray icon is missing"))?;
 
-    TrayIconBuilder::new()
-        .icon(icon)
-        .tooltip("FrameLite Screen Recorder")
-        .menu(&menu)
-        .show_menu_on_left_click(true)
+    TrayIconBuilder::new().icon(icon).tooltip("FrameLite Screen Recorder").menu(&menu).show_menu_on_left_click(true)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "start-recording" => {
                 let state = app.state::<AppState>();
-                if let Err(error) = start_recording_inner(app, state.inner(), "screen", false, false, "quick_clip") {
+                if let Err(error) = start_recording_inner(app, state.inner(), "screen", false, false, "quick_clip", None, None, None, None, None, None) {
                     eprintln!("FrameLite start recording failed: {error}");
                 }
             }
             "stop-recording" => {
                 let state = app.state::<AppState>();
-                if let Err(error) = stop_recording_inner(app, state.inner()) {
-                    eprintln!("FrameLite stop recording failed: {error}");
-                }
+                if let Err(error) = stop_recording_inner(app, state.inner()) { eprintln!("FrameLite stop recording failed: {error}"); }
             }
             "show-quick-pill" => {
                 let state = app.state::<AppState>();
-                let suspended_for_capture = state
-                    .recording
-                    .lock()
-                    .map(|active| active.as_ref().is_some_and(|session| session.suspend_ui_on_record))
-                    .unwrap_or(true);
-
-                // Do not override automatic Quick-Pill suspension on low-overhead profiles.
-                if !suspended_for_capture {
-                    if let Some(window) = app.get_webview_window(QUICK_PILL) {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
+                let suspended = state.recording.lock().map(|active| active.as_ref().is_some_and(|s| s.suspend_ui_on_record)).unwrap_or(true);
+                if !suspended {
+                    if let Some(window) = app.get_webview_window(QUICK_PILL) { let _ = window.show(); let _ = window.set_focus(); }
                 }
+            }
+            "open-editor" => {
+                if let Some(window) = app.get_webview_window(EDITOR_WINDOW) { let _ = window.show(); let _ = window.set_focus(); }
             }
             "quit" => {
                 let state = app.state::<AppState>();
-                let is_recording = state.recording.lock().map(|active| active.is_some()).unwrap_or(false);
-                if is_recording {
-                    let _ = stop_recording_inner(app, state.inner());
-                }
+                if state.recording.lock().map(|active| active.is_some()).unwrap_or(false) { let _ = stop_recording_inner(app, state.inner()); }
                 app.exit(0);
             }
             _ => {}
-        })
-        .build(app)?;
-
+        }).build(app)?;
     Ok(())
 }
 
 fn main() {
     let shortcut_plugin = tauri_plugin_global_shortcut::Builder::new()
-        .with_shortcuts(["F9"])
-        .expect("F9 global shortcut configuration should be valid")
-        .with_handler(|app, _shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                toggle_recording(app);
-            }
-        })
+        .with_shortcuts(["F9"]).expect("F9 global shortcut configuration should be valid")
+        .with_handler(|app, _shortcut, event| if event.state == ShortcutState::Pressed { toggle_recording(app); })
         .build();
 
     tauri::Builder::default()
@@ -462,26 +610,17 @@ fn main() {
         .plugin(shortcut_plugin)
         .setup(|app| {
             create_tray(app)?;
-            if let Some(window) = app.get_webview_window(QUICK_PILL) {
-                let _ = window.set_always_on_top(true);
-            }
+            if let Some(window) = app.get_webview_window(QUICK_PILL) { let _ = window.set_always_on_top(true); }
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == QUICK_PILL {
-                if let WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+            if window.label() == QUICK_PILL || window.label() == EDITOR_WINDOW {
+                if let WindowEvent::CloseRequested { api, .. } = event { api.prevent_close(); let _ = window.hide(); }
             }
         })
         .invoke_handler(tauri::generate_handler![
-            detect_profile,
-            start_recording,
-            stop_recording,
-            list_recordings,
-            lossless_trim,
-            delete_recording
+            detect_profile, enumerate_audio_sources, start_recording, stop_recording, list_recordings,
+            lossless_trim, lossless_trim_ms, open_editor, load_editor_timeline, export_recording, delete_recording
         ])
         .run(tauri::generate_context!())
         .expect("error while running FrameLite");

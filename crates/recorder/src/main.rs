@@ -1,4 +1,4 @@
-use clipforge_core::{build_ffmpeg_capture_args, CaptureProfile};
+use clipforge_core::{build_ffmpeg_capture_args, enumerate_audio_devices, CaptureProfile};
 #[cfg(windows)]
 use clipforge_core::{CursorEventCollector, SidecarWriter};
 use std::{env, process::{self, Command}};
@@ -35,6 +35,7 @@ fn run(args: &[String]) -> i32 {
             0
         }
         "--probe" if args.len() == 1 => print_probe(),
+        "--list-audio-devices" if args.len() == 1 => list_audio_devices(),
         "--dry-run" if args.len() <= 2 => dry_run(args.get(1).map(String::as_str).unwrap_or("recording.mkv")),
         "--record" if (2..=3).contains(&args.len()) => {
             record(&args[1], args.get(2).map(String::as_str))
@@ -57,6 +58,17 @@ fn print_probe() -> i32 {
             eprintln!("Could not serialize capture profile: {error}");
             1
         }
+    }
+}
+
+fn list_audio_devices() -> i32 {
+    let profile = CaptureProfile::detect();
+    match enumerate_audio_devices(profile.ffmpeg_path.as_deref()) {
+        Ok(devices) => match serde_json::to_string_pretty(&devices) {
+            Ok(json) => { println!("{json}"); 0 }
+            Err(error) => { eprintln!("Could not serialize audio device list: {error}"); 1 }
+        },
+        Err(error) => { eprintln!("{error}"); 1 }
     }
 }
 
@@ -163,6 +175,7 @@ fn print_usage() {
          Usage:\n\
            framelite-recorder [--probe]\n\
            framelite-recorder --version\n\
+           framelite-recorder --list-audio-devices\n\
            framelite-recorder --dry-run [output.mkv]\n\
            framelite-recorder --record <output.mkv> [seconds]"
     );

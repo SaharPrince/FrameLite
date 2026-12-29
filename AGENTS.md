@@ -42,12 +42,22 @@ FrameLite is a modern, user-friendly, low-overhead, cross-platform screen record
 - Use plain-English profile badges such as "iGPU Safe Mode (720p 30fps)".
 - Keep raw codec flags and FFmpeg arguments inside the optional Pro Mode drawer only.
 - Main Quick-Pill has four primary control groups: target, audio toggles, preset, record/stop.
-- Instant Preview offers Copy Path, Quick Trim, and Delete.
+- Instant Preview offers Copy Path, Quick Trim, Open Editor, and Delete.
 - Keep a dark obsidian glass visual style with customizable --accent CSS variable and respect prefers-reduced-motion.
 
 ## Desktop integration boundaries
-- The desktop shell currently supports full-screen capture only. Window/Region selectors must return an explicit unavailable message until native selectors exist.
-- Native audio-device discovery/capture is not yet connected to the Quick-Pill toggles. Do not ignore selected audio sources or claim they were recorded; return an actionable unavailable message.
+- Windows capture uses FFmpeg gdigrab. Screen, selected window (title or HWND), and rectangular region capture are supported by the argument builder; a selected HWND/title must still identify a live, capturable window at runtime.
+- Linux capture uses x11grab. Screen, X11 window ID, and rectangular region targets are supported. Wayland/portal/PipeWire video capture is not yet integrated; return a clear actionable message instead of silently switching to a different display path.
+- macOS currently uses AVFoundation screen capture. Window/Region selection still requires a native ScreenCaptureKit selector and must fail with an explicit message.
+- Audio devices are enumerated using the selected FFmpeg backend. Windows DirectShow captures selected devices; actual system loopback availability depends on driver-exposed devices such as Stereo Mix. WASAPI is not an FFmpeg input: it remains an explicit s16le named-pipe contract and cannot be selected until a native PCM producer and its lifecycle are implemented.
+- Linux PulseAudio/PipeWire-compatible source IDs are selected from pactl and passed to FFmpeg's pulse demuxer. macOS uses AVFoundation audio-device indices/names. Keep microphone and system audio as separate MKV tracks.
+- The recorder CLI exposes --list-audio-devices and the desktop exposes audio-device enumeration. Both must return actionable errors when the backend is unavailable or no devices are found. Never silently ignore an enabled audio input.
+- Window/Region targets must pass a one-frame FFmpeg input preflight before the Quick-Pill is hidden; a failed preflight must explain that the title/handle/window ID or crop is unavailable.
+- The separate Editor reads sibling .sidecar.jsonl files through SidecarTimeline, generates normalized click-centered zoom keyframes, provides recent-recording selection, I-frame trim snapping, and one-click export. The preview panel is currently status/timeline-only (decoded video playback and a rendered motion preview are not included); animation remains bypassed for SoftwareOnly/reduced-motion preview preferences, while Auto-Zoom is available only as an explicit offline export effect.
+- Windows cursor collection creates the sidecar for Screen and Region targets. Region events are translated into crop-local coordinates and events outside the crop are ignored. Window-target click tracking is deferred until native window-origin mapping is available. Other desktop platforms can parse/import an existing sidecar but do not yet collect native cursor events.
+- Region capture currently uses explicit coordinates; an interactive drag-to-select overlay is not part of this phase.
+- Original export and editor trims use FFmpeg stream copy (-c copy). Editor trim snapping uses ffprobe-indexed video I-frames; cuts remain packet/keyframe-boundary accurate, not frame-exact.
+- Discord size presets calculate video bitrate from ffprobe duration, reserved audio bitrate, decimal MB targets, and a 10% muxing/size safety allowance; actual file size still varies with source content and rate control.
 - Start/stop must manage the FFmpeg child process, finalize MKV through FFmpeg's quit input, and flush the cursor sidecar on stop.
 - Do not close the application when the Quick-Pill is hidden; tray actions and F9 must be available to stop a recording.
 

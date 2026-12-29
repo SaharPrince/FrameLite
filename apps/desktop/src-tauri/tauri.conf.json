@@ -15,7 +15,7 @@
         "label": "quick-pill",
         "title": "FrameLite",
         "width": 760,
-        "height": 226,
+        "height": 270,
         "minWidth": 660,
         "minHeight": 180,
         "maxWidth": 900,
@@ -28,24 +28,36 @@
         "skipTaskbar": true,
         "visible": true,
         "shadow": false
+      },
+      {
+        "label": "editor",
+        "title": "FrameLite Editor",
+        "url": "index.html?view=editor",
+        "width": 980,
+        "height": 720,
+        "minWidth": 760,
+        "minHeight": 560,
+        "center": true,
+        "resizable": true,
+        "decorations": true,
+        "transparent": false,
+        "alwaysOnTop": false,
+        "skipTaskbar": false,
+        "visible": false,
+        "shadow": true
       }
     ],
-    "security": {
-      "csp": null
-    }
+    "security": { "csp": null }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
     "category": "Utility",
     "shortDescription": "Lightweight screen recording",
-    "longDescription": "FrameLite is a low-overhead desktop screen recorder with a floating Quick-Pill interface.",
+    "longDescription": "FrameLite is a low-overhead desktop screen recorder with a floating Quick-Pill and separate editor.",
     "icon": ["icons/icon.png", "icons/icon.ico"],
     "windows": {
-      "nsis": {
-        "displayLanguageSelector": false,
-        "languages": ["English"]
-      }
+      "nsis": { "displayLanguageSelector": false, "languages": ["English"] }
     }
   }
 }

@@ -6,8 +6,9 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AudioLines, Check, ChevronDown, CircleHelp, Clock3, Copy, Crop, FileVideo,
   Mic2, Monitor, PanelTop, Play, Scissors, Settings2, Sparkles, Square,
-  Trash2, X
+  Trash2, X, WandSparkles
 } from "lucide-react";
+import EditorView from "./Editor";
 
 type CaptureProfile = {
   tier: "software_only" | "i_gpu_safe" | "dedicated_gpu";
@@ -26,8 +27,11 @@ type RecordingInfo = {
   createdAt: number;
   durationSecs: number;
   profileName: string;
+  warning?: string | null;
 };
 type Target = "screen" | "window" | "region";
+type AudioDevice = { id: string; name: string; backend: string; isSystemOutput: boolean };
+type AudioDeviceEnumeration = { backend: string; devices: AudioDevice[]; diagnostics: string[] };
 type Preset = "game" | "tutorial" | "quick_clip";
 
 const springTransition = { type: "spring", stiffness: 330, damping: 28 } as const;
@@ -41,12 +45,23 @@ function formatTime(seconds: number) {
   return [hours, minutes, remainder].map((part) => String(part).padStart(2, "0")).join(":");
 }
 
-export default function App() {
+function QuickPillView() {
   const prefersReducedMotion = useReducedMotion();
   const [profile, setProfile] = useState<CaptureProfile | null>(null);
   const [target, setTarget] = useState<Target>("screen");
   const [systemAudio, setSystemAudio] = useState(false);
   const [microphone, setMicrophone] = useState(false);
+  const [audioDevices, setAudioDevices] = useState<AudioDevice[]>([]);
+  const [audioDiagnostic, setAudioDiagnostic] = useState("");
+  const [systemAudioDevice, setSystemAudioDevice] = useState("");
+  const [microphoneDevice, setMicrophoneDevice] = useState("");
+  const [windowTitle, setWindowTitle] = useState("");
+  const [windowHandle, setWindowHandle] = useState("");
+  const [windowId, setWindowId] = useState("");
+  const [regionX, setRegionX] = useState("0");
+  const [regionY, setRegionY] = useState("0");
+  const [regionWidth, setRegionWidth] = useState("1280");
+  const [regionHeight, setRegionHeight] = useState("720");
   const [preset, setPreset] = useState<Preset>("tutorial");
   const [recording, setRecording] = useState(false);
   const [recordingStartedAt, setRecordingStartedAt] = useState<number | null>(null);
@@ -82,6 +97,15 @@ export default function App() {
       .then((detected) => { if (mounted) setProfile(detected); })
       .catch((error) => notify("Profile detection failed: " + String(error)));
     refreshRecordings();
+    invoke<AudioDeviceEnumeration>("enumerate_audio_sources")
+      .then((result) => {
+        if (!mounted) return;
+        setAudioDevices(result.devices);
+        setAudioDiagnostic(result.diagnostics.join(" "));
+        setSystemAudioDevice((current) => current || result.devices.find((device) => device.isSystemOutput)?.id || "");
+        setMicrophoneDevice((current) => current || result.devices.find((device) => !device.isSystemOutput)?.id || result.devices[0]?.id || "");
+      })
+      .catch((error) => { if (mounted) setAudioDiagnostic(String(error)); });
     return () => { mounted = false; };
   }, [notify, refreshRecordings]);
 
@@ -93,7 +117,7 @@ export default function App() {
     listen<RecordingInfo>("recording-started", (event) => {
       setRecording(true);
       setRecordingStartedAt(Date.now());
-      notify(event.payload.profileName + " recording started.");
+      notify(event.payload.warning || (event.payload.profileName + " recording started."));
     }).then((unlisten) => {
       if (cancelled) unlisten();
       else unlistenStarted = unlisten;
@@ -105,7 +129,7 @@ export default function App() {
       setLastRecording(event.payload);
       setTrimOpen(false);
       refreshRecordings();
-      notify("Recording saved. Your preview is ready.");
+      notify(event.payload.warning || "Recording saved. Your preview is ready.");
     }).then((unlisten) => {
       if (cancelled) unlisten();
       else unlistenStopped = unlisten;
@@ -132,18 +156,27 @@ export default function App() {
   const onStart = useCallback(async () => {
     if (!profile) return;
     try {
-      await invoke<RecordingInfo>("start_recording", {
-        target, systemAudio, microphone, preset
+      const region = target === "region" ? {
+        x: Number.parseInt(regionX, 10), y: Number.parseInt(regionY, 10),
+        width: Number.parseInt(regionWidth, 10), height: Number.parseInt(regionHeight, 10)
+      } : null;
+      const started = await invoke<RecordingInfo>("start_recording", {
+        target, systemAudio, microphone, preset,
+        systemAudioDevice: systemAudio ? systemAudioDevice : null,
+        microphoneDevice: microphone ? microphoneDevice : null,
+        windowTitle: target === "window" ? windowTitle : null,
+        windowHandle: target === "window" ? (windowHandle.trim() || null) : null,
+        windowId: target === "window" ? (windowId.trim() || null) : null, region
       });
       setRecording(true);
       setRecordingStartedAt(Date.now());
-      notify(profile.suspend_ui_on_record
+      notify(started.warning || (profile.suspend_ui_on_record
         ? "Recording started. Quick-Pill suspended for a smoother capture."
-        : "Recording started.");
+        : "Recording started."));
     } catch (error) {
       notify(String(error));
     }
-  }, [microphone, notify, preset, profile, systemAudio, target]);
+  }, [microphone, microphoneDevice, notify, preset, profile, regionHeight, regionWidth, regionX, regionY, systemAudio, systemAudioDevice, target, windowHandle, windowId, windowTitle]);
 
   const onStop = useCallback(async () => {
     try {
@@ -153,7 +186,7 @@ export default function App() {
       setLastRecording(finished);
       setTrimOpen(false);
       refreshRecordings();
-      notify("Recording saved. Your preview is ready.");
+      notify(finished.warning || "Recording saved. Your preview is ready.");
     } catch (error) {
       notify(String(error));
     }
@@ -202,6 +235,11 @@ export default function App() {
       notify(String(error));
     }
   }, [lastRecording, notify, refreshRecordings]);
+
+  const openEditor = useCallback(async (path: string) => {
+    try { await invoke("open_editor", { path }); }
+    catch (error) { notify(String(error)); }
+  }, [notify]);
 
   const dragWindow = useCallback(() => {
     getCurrentWindow().startDragging().catch(() => undefined);
@@ -253,7 +291,7 @@ export default function App() {
               {targets.map(({ id, label, icon: Icon }) => (
                 <button key={id} className={target === id ? "segment active" : "segment"}
                   onClick={() => setTarget(id)} disabled={recording}
-                  title={id === "screen" ? "Capture the full screen" : label + " capture is not connected yet"}>
+                  title={id === "screen" ? "Capture the full screen" : label + " capture options"}>
                   <Icon size={14} /><span>{label}</span>
                 </button>
               ))}
@@ -274,6 +312,22 @@ export default function App() {
                 <span className="toggle-track"><span /></span>
               </button>
             </div>
+            {systemAudio && (
+              <label className="device-select-label">System source
+                <select className="device-select" value={systemAudioDevice} onChange={(event) => setSystemAudioDevice(event.target.value)}>
+                  <option value="">Select system output…</option>
+                  {audioDevices.filter((device) => device.isSystemOutput).map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                </select>
+              </label>
+            )}
+            {microphone && (
+              <label className="device-select-label">Microphone
+                <select className="device-select" value={microphoneDevice} onChange={(event) => setMicrophoneDevice(event.target.value)}>
+                  <option value="">Select microphone…</option>
+                  {audioDevices.filter((device) => !device.isSystemOutput).map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}
+                </select>
+              </label>
+            )}
           </section>
 
           <section className="control-group preset-group">
@@ -305,6 +359,25 @@ export default function App() {
           </section>
         </div>
 
+        {target === "window" && (
+          <div className="capture-options">
+            <label>Window title<input value={windowTitle} onChange={(event) => setWindowTitle(event.target.value)} placeholder="Enter exact window title" disabled={recording} /></label>
+            <label>Windows HWND (optional)<input value={windowHandle} onChange={(event) => setWindowHandle(event.target.value)} placeholder="0x000A1234" disabled={recording} /></label>
+            <label>X11 window ID<input value={windowId} onChange={(event) => setWindowId(event.target.value)} placeholder="0x02A00007" disabled={recording} /></label>
+            <span>Choose a title or HWND on Windows, or an X11 window ID on Linux (obtain it with xwininfo).</span>
+          </div>
+        )}
+        {target === "region" && (
+          <div className="capture-options region-options">
+            <label>X<input type="number" min="-32768" max="32768" value={regionX} onChange={(event) => setRegionX(event.target.value)} disabled={recording} /></label>
+            <label>Y<input type="number" min="-32768" max="32768" value={regionY} onChange={(event) => setRegionY(event.target.value)} disabled={recording} /></label>
+            <label>Width<input type="number" min="16" max="16384" value={regionWidth} onChange={(event) => setRegionWidth(event.target.value)} disabled={recording} /></label>
+            <label>Height<input type="number" min="16" max="16384" value={regionHeight} onChange={(event) => setRegionHeight(event.target.value)} disabled={recording} /></label>
+            <span>Coordinates are relative to the desktop origin; invalid crop rectangles are rejected before capture.</span>
+          </div>
+        )}
+        {audioDiagnostic && <div className="capture-diagnostic">{audioDiagnostic}</div>}
+
         <footer className="footline">
           <span><Sparkles size={12} /> {liteTier ? "Low-overhead mode · effects disabled" : "Ready when you are"}</span>
           <span className="footline-right"><Clock3 size={12} /> Local recordings · MKV</span>
@@ -325,6 +398,7 @@ export default function App() {
               <div className="preview-actions">
                 <button className="mini-action" onClick={() => copyPath(lastRecording.path)}><Copy size={13} /> Copy Path</button>
                 <button className="mini-action trim-action" onClick={() => setTrimOpen((open) => !open)}><Scissors size={13} /> Quick Trim</button>
+                <button className="mini-action trim-action" onClick={() => openEditor(lastRecording.path)}><WandSparkles size={13} /> Open Editor</button>
                 <button className="mini-action danger-action" onClick={deleteRecording}><Trash2 size={13} /> Delete</button>
               </div>
               <button className="dismiss-button" title="Dismiss preview" onClick={() => setLastRecording(null)}><X size={14} /></button>
@@ -381,4 +455,10 @@ export default function App() {
       <div className="sr-only" aria-live="polite">{toast}</div>
     </main>
   );
+}
+
+
+export default function App() {
+  const isEditor = new URLSearchParams(window.location.search).get("view") === "editor";
+  return isEditor ? <EditorView /> : <QuickPillView />;
 }
