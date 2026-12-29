@@ -1,0 +1,10 @@
+[package]
+name = "clipforge-recorder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Small FrameLite command-line recorder and FFmpeg launcher"
+
+[dependencies]
+clipforge-core = { path = "../core" }
+serde_json = "1"

@@ -1,0 +1,13 @@
+[package]
+name = "clipforge-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Portable capture profiles, FFmpeg command construction, and event sidecars for FrameLite"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+sysinfo = "0.33"
