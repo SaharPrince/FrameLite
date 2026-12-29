@@ -6,6 +6,7 @@ use std::io::{self, BufRead};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
+#[cfg(windows)]
     let launched_without_arguments = args.is_empty();
     let exit_code = run(&args);
 
