@@ -1,8 +1,8 @@
 use clipforge_core::{build_ffmpeg_capture_args, CaptureProfile};
-use std::{env, io, process::{self, Command}};
+use std::{env, process::{self, Command}};
 
 #[cfg(windows)]
-use std::io::BufRead;
+use std::io::{self, BufRead};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
