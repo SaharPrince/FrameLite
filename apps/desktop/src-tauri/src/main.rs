@@ -33,6 +33,7 @@ struct RecordingSession {
     output_path: PathBuf,
     started_at: Instant,
     profile_name: String,
+    suspend_ui_on_record: bool,
     #[cfg(windows)]
     cursor_collector: Option<CursorEventCollector>,
 }
@@ -267,6 +268,7 @@ fn start_recording_inner(
         output_path,
         started_at: Instant::now(),
         profile_name: profile.display_name,
+        suspend_ui_on_record: profile.suspend_ui_on_record,
         #[cfg(windows)]
         cursor_collector,
     });
@@ -414,9 +416,19 @@ fn create_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             "show-quick-pill" => {
-                if let Some(window) = app.get_webview_window(QUICK_PILL) {
-                    let _ = window.show();
-                    let _ = window.set_focus();
+                let state = app.state::<AppState>();
+                let suspended_for_capture = state
+                    .recording
+                    .lock()
+                    .map(|active| active.as_ref().is_some_and(|session| session.suspend_ui_on_record))
+                    .unwrap_or(true);
+
+                // Do not override automatic Quick-Pill suspension on low-overhead profiles.
+                if !suspended_for_capture {
+                    if let Some(window) = app.get_webview_window(QUICK_PILL) {
+                        let _ = window.show();
+                        let _ = window.set_focus();
+                    }
                 }
             }
             "quit" => {
