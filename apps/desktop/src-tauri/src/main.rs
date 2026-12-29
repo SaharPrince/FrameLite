@@ -36,7 +36,7 @@ const FFMPEG_GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
 /// This helper is only used by the Tauri process; the recorder CLI keeps its
 /// normal terminal-attached FFmpeg behavior.
 fn media_tool_command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = media_tool_command(program);
+    let mut command = Command::new(program);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
