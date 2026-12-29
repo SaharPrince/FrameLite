@@ -139,14 +139,48 @@ fn lossless_trim(input_path: String, output_path: String, start_secs: u64, durat
 }
 #[tauri::command(rename_all = "camelCase")]
 fn lossless_trim_ms(input_path: String, output_path: String, start_ms: u64, duration_ms: u64) -> Result<String, String> {
+    if duration_ms == 0 {
+        return Err("Trim duration must be greater than zero.".to_owned());
+    }
     let input = validate_recording_file(&input_path)?;
     let output = validate_output_file(&output_path, "mkv")?;
     let profile = CaptureProfile::detect();
     let ffmpeg = profile.ffmpeg_path.ok_or_else(|| "FFmpeg is not available. Add ffmpeg.exe beside FrameLite or to PATH.".to_owned())?;
+    let total_ms = (probe_duration(&ffmpeg, &input)? * 1000.0).floor() as u64;
+    if start_ms >= total_ms || start_ms.saturating_add(duration_ms) > total_ms {
+        return Err("Trim range extends beyond the source recording duration.".to_owned());
+    }
     let args = build_ffmpeg_lossless_trim_args_ms(&input.to_string_lossy(), &output.to_string_lossy(), start_ms, duration_ms);
-    let status = Command::new(ffmpeg).args(&args).status().map_err(|error| format!("Could not start FFmpeg: {error}"))?;
+    let status = Command::new(&ffmpeg).args(&args).status().map_err(|error| format!("Could not start FFmpeg: {error}"))?;
     if !status.success() { return Err(format!("FFmpeg could not create the trimmed file (exit status {status}).")); }
+    if let Err(error) = preserve_trimmed_sidecar(&input, &output, start_ms, duration_ms) {
+        eprintln!("The trimmed video was saved, but its Auto-Zoom sidecar could not be preserved: {error}");
+    }
     Ok(output.to_string_lossy().into_owned())
+}
+
+fn preserve_trimmed_sidecar(input: &Path, output: &Path, start_ms: u64, duration_ms: u64) -> Result<(), String> {
+    let mut source_sidecar = input.to_path_buf();
+    source_sidecar.set_extension("sidecar.jsonl");
+    if !source_sidecar.is_file() {
+        return Ok(());
+    }
+    let timeline = SidecarTimeline::from_path(&source_sidecar)
+        .map_err(|error| format!("could not parse {}: {error}", source_sidecar.display()))?;
+    let end_ms = start_ms.saturating_add(duration_ms);
+    let lines = timeline.events().iter()
+        .filter(|event| event.t_ms >= start_ms && event.t_ms <= end_ms)
+        .map(|event| {
+            let mut rebased = *event;
+            rebased.t_ms -= start_ms;
+            serde_json::to_string(&rebased).map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut destination_sidecar = output.to_path_buf();
+    destination_sidecar.set_extension("sidecar.jsonl");
+    let contents = if lines.is_empty() { String::new() } else { format!("{}\n", lines.join("\n")) };
+    fs::write(&destination_sidecar, contents)
+        .map_err(|error| format!("could not write {}: {error}", destination_sidecar.display()))
 }
 
 

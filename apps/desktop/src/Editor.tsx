@@ -95,18 +95,28 @@ export default function EditorView() {
       notify("No video I-frames were found, so a safe stream-copy snap is unavailable for this clip.");
       return;
     }
+    const clipDuration = timeline?.durationSecs ?? 0;
+    const minimum = edge === "start" ? 0 : startSeconds + 0.25;
+    const maximum = edge === "start" ? endSeconds - 0.25 : clipDuration;
+    const validPoints = snapPoints.filter((point) => point >= minimum && point <= maximum);
+    if (!validPoints.length) {
+      notify("No video I-frame falls inside the remaining valid trim range.");
+      return;
+    }
     const current = edge === "start" ? startSeconds : endSeconds;
-    const nearest = snapPoints.reduce(
+    const nearest = validPoints.reduce(
       (best, value) => Math.abs(value - current) < Math.abs(best - current) ? value : best,
-      snapPoints[0]
+      validPoints[0]
     );
-    if (edge === "start") setStartSeconds(Math.min(nearest, Math.max(0, endSeconds - 0.25)));
-    else setEndSeconds(Math.max(nearest, startSeconds + 0.25));
-  }, [endSeconds, notify, snapPoints, startSeconds]);
+    if (edge === "start") setStartSeconds(nearest);
+    else setEndSeconds(nearest);
+  }, [endSeconds, notify, snapPoints, startSeconds, timeline?.durationSecs]);
 
   const saveTrim = useCallback(async () => {
-    if (!inputPath || endSeconds <= startSeconds) {
-      notify("Choose a valid trim range first.");
+    const clipDuration = timeline?.durationSecs ?? 0;
+    if (!inputPath || !Number.isFinite(startSeconds) || !Number.isFinite(endSeconds)
+      || startSeconds < 0 || endSeconds <= startSeconds || endSeconds > clipDuration) {
+      notify("Choose a valid trim range within the recording duration.");
       return;
     }
     setBusy(true);
@@ -118,14 +128,18 @@ export default function EditorView() {
         startMs: Math.round(startSeconds * 1000),
         durationMs: Math.round((endSeconds - startSeconds) * 1000)
       });
+      setInputPath(result);
       setResultPath(result);
-      notify("Lossless trim saved.");
+      await loadTimeline(result);
+      const updatedRecordings = await invoke<RecordingInfo[]>("list_recordings");
+      setRecordings(updatedRecordings);
+      notify("Lossless trim saved. The trimmed copy is now active for export.");
     } catch (error) {
       notify(String(error));
     } finally {
       setBusy(false);
     }
-  }, [endSeconds, inputPath, notify, startSeconds]);
+  }, [endSeconds, inputPath, loadTimeline, notify, startSeconds, timeline?.durationSecs]);
 
   const runExport = useCallback(async () => {
     if (!inputPath) {
