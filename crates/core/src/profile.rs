@@ -8,7 +8,7 @@ use std::{
 };
 
 #[cfg(not(target_os = "android"))]
-use sysinfo::System;
+use sysinfo::{CpuRefreshKind, RefreshKind, System};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -127,7 +127,10 @@ fn detect_desktop_profile() -> CaptureProfile {
 
 #[cfg(not(target_os = "android"))]
 fn logical_cpu_count() -> usize {
-    let system = System::new_all();
+    // Request CPU information only; do not enumerate every process and memory resource.
+    let system = System::new_with_specifics(
+        RefreshKind::nothing().with_cpu(CpuRefreshKind::everything()),
+    );
     let detected = system.cpus().len();
     if detected > 0 {
         detected
