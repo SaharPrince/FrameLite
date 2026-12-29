@@ -206,7 +206,7 @@ fn start_recording_inner(
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|error| error.to_string())?
-        .as_secs();
+        .as_millis() as u64;
     let output_path = folder.join(format!("FrameLite-{now}.mkv"));
     let output_string = output_path.to_string_lossy().into_owned();
     let args = build_ffmpeg_capture_args(&profile, &output_string, None);
@@ -289,24 +289,24 @@ fn stop_recording_inner(app: &AppHandle, state: &AppState) -> Result<RecordingIn
         let _ = stdin.write_all(b"q\\n");
     }
 
-    let status = session.child.wait()
-        .map_err(|error| format!("Could not wait for FFmpeg: {error}"))?;
+    let status_result = session.child.wait();
 
     #[cfg(windows)]
-    if let Some(collector) = session.cursor_collector.take() {
-        collector
-            .stop()
-            .map_err(|error| format!("Could not flush cursor events: {error}"))?;
-    }
+    let cursor_result = match session.cursor_collector.take() {
+        Some(collector) => collector.stop(),
+        None => Ok(()),
+    };
 
+    // Always restore the Quick-Pill, including when FFmpeg or sidecar finalization fails.
     if let Some(window) = app.get_webview_window(QUICK_PILL) {
         let _ = window.show();
         let _ = window.set_focus();
     }
 
-    if !status.success() {
-        return Err(format!("FFmpeg stopped with exit status {status}. The output file may still be recoverable."));
-    }
+    let status = status_result
+        .map_err(|error| format!("Could not wait for FFmpeg: {error}"))?;
+    #[cfg(windows)]
+    cursor_result.map_err(|error| format!("Could not flush cursor events: {error}"))?;
 
     let file_name = session.output_path.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let created_at = fs::metadata(&session.output_path)
@@ -324,6 +324,11 @@ fn stop_recording_inner(app: &AppHandle, state: &AppState) -> Result<RecordingIn
         profile_name: session.profile_name,
     };
     let _ = app.emit("recording-stopped", &info);
+
+    if !status.success() {
+        return Err(format!("FFmpeg stopped with exit status {status}. The output file may still be recoverable."));
+    }
+
     Ok(info)
 }
 
@@ -386,7 +391,9 @@ fn create_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let show = MenuItem::with_id(app, "show-quick-pill", "Show Quick-Pill", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit FrameLite", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&start, &stop, &show, &quit])?;
-    let icon = app.default_window_icon().cloned().ok_or("FrameLite tray icon is missing")?;
+    let icon = app.default_window_icon().cloned().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "FrameLite tray icon is missing")
+    })?;
 
     TrayIconBuilder::new()
         .icon(icon)
