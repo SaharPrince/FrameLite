@@ -13,7 +13,7 @@ use std::{
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
-    AppHandle, Manager, State, WindowEvent,
+    AppHandle, Emitter, Manager, State, WindowEvent,
 };
 use tauri_plugin_global_shortcut::ShortcutState;
 
@@ -270,6 +270,7 @@ fn start_recording_inner(
         #[cfg(windows)]
         cursor_collector,
     });
+    let _ = app.emit("recording-started", &info);
 
     Ok(info)
 }
@@ -315,13 +316,15 @@ fn stop_recording_inner(app: &AppHandle, state: &AppState) -> Result<RecordingIn
         .map(|duration| duration.as_secs())
         .unwrap_or_default();
 
-    Ok(RecordingInfo {
+    let info = RecordingInfo {
         path: session.output_path.to_string_lossy().into_owned(),
         file_name,
         created_at,
         duration_secs: session.started_at.elapsed().as_secs(),
         profile_name: session.profile_name,
-    })
+    };
+    let _ = app.emit("recording-stopped", &info);
+    Ok(info)
 }
 
 fn apply_preset(profile: &mut CaptureProfile, preset: &str) {
