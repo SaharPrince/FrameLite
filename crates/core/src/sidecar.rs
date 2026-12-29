@@ -345,11 +345,15 @@ mod tests {
 
     #[test]
     fn click_timeline_generates_smooth_zoom_keyframes_in_normalized_coordinates() {
-        let timeline = SidecarTimeline::from_reader(Cursor::new(concat!(
-            "{\\"t_ms\\":1000,\\"x\\":960,\\"y\\":540,\\"clicked\\":true}\\n",
-            "{\\"t_ms\\":1100,\\"x\\":961,\\"y\\":541,\\"clicked\\":true}\\n",
-            "{\\"t_ms\\":2500,\\"x\\":480,\\"y\\":270,\\"clicked\\":true}\\n"
-        ))).unwrap();
+        let input = concat!(
+            r#"{"t_ms":1000,"x":960,"y":540,"clicked":true}"#,
+            "\n",
+            r#"{"t_ms":1100,"x":961,"y":541,"clicked":true}"#,
+            "\n",
+            r#"{"t_ms":2500,"x":480,"y":270,"clicked":true}"#,
+            "\n",
+        );
+        let timeline = SidecarTimeline::from_reader(Cursor::new(input)).unwrap();
         let frames = timeline.auto_zoom_keyframes(1920, 1080);
         assert_eq!(frames.len(), 8);
         assert_eq!(frames[0].t_ms, 740);

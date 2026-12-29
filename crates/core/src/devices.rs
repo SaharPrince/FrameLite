@@ -1,4 +1,5 @@
 use serde::Serialize;
+#[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
 use std::process::Command;
 
 #[derive(Debug, Clone, Serialize)]
