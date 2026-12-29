@@ -1,6 +1,6 @@
 use clipforge_core::{
     build_ffmpeg_capture_args_with_target_and_audio,
-    build_ffmpeg_export_args,
+    build_ffmpeg_export_args_with_audio_tracks,
     build_ffmpeg_lossless_trim_args,
     build_ffmpeg_lossless_trim_args_ms,
     enumerate_audio_devices,
@@ -239,9 +239,12 @@ fn export_recording(
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?.as_millis();
     let extension = if matches!(export_preset, ExportPreset::Original) { "mkv" } else { "mp4" };
     let output = recordings_directory().join(format!("{stem}.{suffix}-{now}.{extension}"));
-    let args = build_ffmpeg_export_args(
+    let audio_track_count = if matches!(export_preset, ExportPreset::Discord25Mb | ExportPreset::Discord10Mb) {
+        probe_audio_stream_count(&ffmpeg, &input)?
+    } else { 1 };
+    let args = build_ffmpeg_export_args_with_audio_tracks(
         &input.to_string_lossy(), &output.to_string_lossy(), duration, profile.fps,
-        export_preset, &background_preset, auto_zoom, &keyframes,
+        export_preset, &background_preset, auto_zoom, &keyframes, audio_track_count,
     )?;
     let status = Command::new(ffmpeg).args(&args).status().map_err(|error| format!("Could not start the export: {error}"))?;
     if !status.success() { return Err(format!("FFmpeg export failed with status {status}. The source recording was not changed.")); }
@@ -351,8 +354,10 @@ fn start_recording_inner(
         match SidecarWriter::for_recording(&output_path) {
             Ok(writer) => {
                 let collector_result = match &target {
-                    CaptureTarget::Region { x, y, width, height, .. } => CursorEventCollector::start_with_region(writer, *x, *y, *width, *height),
-                    _ => CursorEventCollector::start(writer),
+                    CaptureTarget::Region { x, y, width, height, .. } => CursorEventCollector::start_with_region_and_output_size(
+                        writer, *x, *y, *width, *height, profile.width, profile.height,
+                    ),
+                    _ => CursorEventCollector::start_with_output_size(writer, profile.width, profile.height),
                 };
                 match collector_result {
                     Ok(collector) => (Some(collector), None),
@@ -483,6 +488,20 @@ fn probe_video_keyframes_ms(ffmpeg_path: &str, input: &Path) -> Result<Vec<u64>,
     timestamps.sort_unstable();
     timestamps.dedup();
     Ok(timestamps)
+}
+
+fn probe_audio_stream_count(ffmpeg_path: &str, input: &Path) -> Result<u32, String> {
+    let ffmpeg = PathBuf::from(ffmpeg_path);
+    let sibling = ffmpeg.parent().map(|parent| parent.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let probe = sibling.filter(|path| path.is_file()).unwrap_or_else(|| PathBuf::from(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }));
+    let output = Command::new(&probe)
+        .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
+        .arg(input).output()
+        .map_err(|error| format!("Could not run ffprobe ({}) to count audio streams: {error}", probe.display()))?;
+    if !output.status.success() {
+        return Err(format!("ffprobe could not count audio streams: {}", String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).lines().filter(|line| !line.trim().is_empty()).count() as u32)
 }
 
 fn probe_video_dimensions(ffmpeg_path: &str, input: &Path) -> Result<(u32, u32), String> {

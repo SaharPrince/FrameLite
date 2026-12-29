@@ -17,7 +17,7 @@ FrameLite is a modern, user-friendly, low-overhead, cross-platform screen record
 ## Zero-lag rule
 - Never run 3D overlays, shader effects, animated GPU scenes, or heavy blur during live recording on iGPU-safe or software-only tiers.
 - Capture cursor/click events as lightweight sibling .sidecar.jsonl records and use them for editor-time Auto-Zoom, not live overlays.
-- Windows cursor collection uses bounded polling, records position changes/click transitions, and flushes when recording stops.
+- Windows cursor collection uses bounded polling, records position changes/click transitions, maps physical cursor coordinates into encoded-frame dimensions, and flushes when recording stops.
 - When suspend_ui_on_record is true, hide/suspend the Tauri Quick-Pill immediately at recording start and restore it when recording stops. Tray and F9 remain available while the Quick-Pill is hidden.
 - Disable backdrop blur, spring animations, and nonessential motion for SoftwareOnly or reduced-motion users.
 
@@ -57,7 +57,7 @@ FrameLite is a modern, user-friendly, low-overhead, cross-platform screen record
 - Windows cursor collection creates the sidecar for Screen and Region targets. Region events are translated into crop-local coordinates and events outside the crop are ignored. Window-target click tracking is deferred until native window-origin mapping is available. Other desktop platforms can parse/import an existing sidecar but do not yet collect native cursor events.
 - Region capture currently uses explicit coordinates; an interactive drag-to-select overlay is not part of this phase.
 - Original export and editor trims use FFmpeg stream copy (-c copy). Editor trim snapping uses ffprobe-indexed video I-frames; cuts remain packet/keyframe-boundary accurate, not frame-exact.
-- Discord size presets calculate video bitrate from ffprobe duration, reserved audio bitrate, decimal MB targets, and a 10% muxing/size safety allowance; actual file size still varies with source content and rate control.
+- Discord size presets calculate video bitrate from ffprobe duration, reserve 96 kbps per retained audio stream, use decimal MB targets, and keep a 10% muxing/size safety allowance; actual file size still varies with source content and rate control.
 - Start/stop must manage the FFmpeg child process, finalize MKV through FFmpeg's quit input, and flush the cursor sidecar on stop.
 - Do not close the application when the Quick-Pill is hidden; tray actions and F9 must be available to stop a recording.
 

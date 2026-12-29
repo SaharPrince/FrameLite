@@ -155,6 +155,8 @@ mod windows_cursor {
     };
 
     const VK_LBUTTON: i32 = 0x01;
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
 
     #[repr(C)]
     #[derive(Default)]
@@ -167,6 +169,7 @@ mod windows_cursor {
     extern "system" {
         fn GetCursorPos(point: *mut NativePoint) -> i32;
         fn GetAsyncKeyState(virtual_key: i32) -> i16;
+        fn GetSystemMetrics(index: i32) -> i32;
     }
 
     /// Bounded Windows cursor poller. Writes only position changes and click transitions.
@@ -203,6 +206,37 @@ mod windows_cursor {
             )
         }
 
+        /// Map physical primary-screen cursor coordinates into encoded output dimensions.
+        pub fn start_with_output_size(
+            writer: SidecarWriter, output_width: u32, output_height: u32,
+        ) -> io::Result<Self> {
+            validate_output_size(output_width, output_height)?;
+            let source_width = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+            let source_height = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+            if source_width <= 0 || source_height <= 0 {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "Windows did not report valid primary-screen dimensions for cursor mapping"));
+            }
+            Self::start_with_offset_and_interval_and_bounds_and_output(
+                writer, Duration::from_millis(16), 0, 0,
+                Some((source_width as u32, source_height as u32)), Some((output_width, output_height)),
+            )
+        }
+
+        /// Map region-local cursor coordinates into the encoded output dimensions.
+        pub fn start_with_region_and_output_size(
+            writer: SidecarWriter, origin_x: i32, origin_y: i32, width: u32, height: u32,
+            output_width: u32, output_height: u32,
+        ) -> io::Result<Self> {
+            if width == 0 || height == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "cursor region dimensions must be non-zero"));
+            }
+            validate_output_size(output_width, output_height)?;
+            Self::start_with_offset_and_interval_and_bounds_and_output(
+                writer, Duration::from_millis(16), origin_x, origin_y, Some((width, height)),
+                Some((output_width, output_height)),
+            )
+        }
+
         pub fn start_with_offset_and_interval(
             writer: SidecarWriter, interval: Duration, origin_x: i32, origin_y: i32,
         ) -> io::Result<Self> {
@@ -210,11 +244,24 @@ mod windows_cursor {
         }
 
         fn start_with_offset_and_interval_and_bounds(
+            writer: SidecarWriter,
+            interval: Duration,
+            origin_x: i32,
+            origin_y: i32,
+            capture_bounds: Option<(u32, u32)>,
+        ) -> io::Result<Self> {
+            Self::start_with_offset_and_interval_and_bounds_and_output(
+                writer, interval, origin_x, origin_y, capture_bounds, None,
+            )
+        }
+
+        fn start_with_offset_and_interval_and_bounds_and_output(
             mut writer: SidecarWriter,
             interval: Duration,
             origin_x: i32,
             origin_y: i32,
             capture_bounds: Option<(u32, u32)>,
+            output_size: Option<(u32, u32)>,
         ) -> io::Result<Self> {
             let stop_requested = Arc::new(AtomicBool::new(false));
             let worker_stop = Arc::clone(&stop_requested);
@@ -241,12 +288,22 @@ mod windows_cursor {
                                 local_x >= 0 && local_y >= 0 && (local_x as u32) < width && (local_y as u32) < height
                             });
                             if inside_capture {
-                                let position = (local_x, local_y);
+                                let (event_x, event_y) = match (capture_bounds, output_size) {
+                                    (Some((source_width, source_height)), Some((target_width, target_height))) => {
+                                        let x = (local_x as u64 * target_width as u64 / source_width as u64)
+                                            .min((target_width - 1) as u64) as i32;
+                                        let y = (local_y as u64 * target_height as u64 / source_height as u64)
+                                            .min((target_height - 1) as u64) as i32;
+                                        (x, y)
+                                    }
+                                    _ => (local_x, local_y),
+                                };
+                                let position = (event_x, event_y);
                                 if last_position != Some(position) || clicked {
                                     writer.write_event(&CursorEvent::new(
                                         started.elapsed().as_millis() as u64,
-                                        local_x,
-                                        local_y,
+                                        event_x,
+                                        event_y,
                                         clicked,
                                     ))?;
                                     last_position = Some(position);
@@ -278,6 +335,13 @@ mod windows_cursor {
                 Ok(())
             }
         }
+    }
+
+    fn validate_output_size(width: u32, height: u32) -> io::Result<()> {
+        if width == 0 || height == 0 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "cursor output dimensions must be non-zero"));
+        }
+        Ok(())
     }
 
     impl Drop for CursorEventCollector {

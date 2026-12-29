@@ -92,7 +92,7 @@ export default function EditorView() {
 
   const snapTrim = useCallback((edge: "start" | "end") => {
     if (!snapPoints.length) {
-      notify("No click keyframes found in this recording's sidecar.");
+      notify("No video I-frames were found, so a safe stream-copy snap is unavailable for this clip.");
       return;
     }
     const current = edge === "start" ? startSeconds : endSeconds;

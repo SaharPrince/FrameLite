@@ -114,7 +114,7 @@ fn record(output: &str, seconds: Option<&str>) -> i32 {
 
     #[cfg(windows)]
     let cursor_collector = match SidecarWriter::for_recording(output) {
-        Ok(writer) => match CursorEventCollector::start(writer) {
+        Ok(writer) => match CursorEventCollector::start_with_output_size(writer, profile.width, profile.height) {
             Ok(collector) => Some(collector),
             Err(error) => {
                 eprintln!("Cursor event collection is unavailable: {error}");

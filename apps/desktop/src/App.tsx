@@ -5,7 +5,7 @@ import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AudioLines, Check, ChevronDown, CircleHelp, Clock3, Copy, Crop, FileVideo,
-  Mic2, Monitor, PanelTop, Play, Scissors, Settings2, Sparkles, Square,
+  Mic2, Monitor, PanelTop, Play, RefreshCw, Scissors, Settings2, Sparkles, Square,
   Trash2, X, WandSparkles
 } from "lucide-react";
 import EditorView from "./Editor";
@@ -53,6 +53,7 @@ function QuickPillView() {
   const [microphone, setMicrophone] = useState(false);
   const [audioDevices, setAudioDevices] = useState<AudioDevice[]>([]);
   const [audioDiagnostic, setAudioDiagnostic] = useState("");
+  const [audioLoading, setAudioLoading] = useState(false);
   const [systemAudioDevice, setSystemAudioDevice] = useState("");
   const [microphoneDevice, setMicrophoneDevice] = useState("");
   const [windowTitle, setWindowTitle] = useState("");
@@ -91,23 +92,32 @@ function QuickPillView() {
     }
   }, [notify]);
 
+  const refreshAudioDevices = useCallback(async () => {
+    setAudioLoading(true);
+    try {
+      const result = await invoke<AudioDeviceEnumeration>("enumerate_audio_sources");
+      setAudioDevices(result.devices);
+      setAudioDiagnostic(result.diagnostics.join(" "));
+      setSystemAudioDevice((current) => result.devices.some((device) => device.id === current)
+        ? current : result.devices.find((device) => device.isSystemOutput)?.id || "");
+      setMicrophoneDevice((current) => result.devices.some((device) => device.id === current)
+        ? current : result.devices.find((device) => !device.isSystemOutput)?.id || result.devices[0]?.id || "");
+    } catch (error) {
+      setAudioDiagnostic(String(error));
+    } finally {
+      setAudioLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     let mounted = true;
     invoke<CaptureProfile>("detect_profile")
       .then((detected) => { if (mounted) setProfile(detected); })
       .catch((error) => notify("Profile detection failed: " + String(error)));
     refreshRecordings();
-    invoke<AudioDeviceEnumeration>("enumerate_audio_sources")
-      .then((result) => {
-        if (!mounted) return;
-        setAudioDevices(result.devices);
-        setAudioDiagnostic(result.diagnostics.join(" "));
-        setSystemAudioDevice((current) => current || result.devices.find((device) => device.isSystemOutput)?.id || "");
-        setMicrophoneDevice((current) => current || result.devices.find((device) => !device.isSystemOutput)?.id || result.devices[0]?.id || "");
-      })
-      .catch((error) => { if (mounted) setAudioDiagnostic(String(error)); });
+    void refreshAudioDevices();
     return () => { mounted = false; };
-  }, [notify, refreshRecordings]);
+  }, [notify, refreshAudioDevices, refreshRecordings]);
 
   useEffect(() => {
     let cancelled = false;
@@ -299,7 +309,13 @@ function QuickPillView() {
           </section>
 
           <section className="control-group audio-group">
-            <div className="control-label">AUDIO INPUTS</div>
+            <div className="audio-heading">
+              <div className="control-label">AUDIO INPUTS</div>
+              <button className="device-refresh" type="button" onClick={() => void refreshAudioDevices()}
+                disabled={recording || audioLoading} title="Refresh audio devices" aria-label="Refresh audio devices">
+                <RefreshCw size={11} className={audioLoading ? "refresh-spinning" : ""} />
+              </button>
+            </div>
             <div className="audio-toggles">
               <button className={"audio-toggle " + (systemAudio ? "enabled" : "")}
                 onClick={() => setSystemAudio((value) => !value)} disabled={recording}>
