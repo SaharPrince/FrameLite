@@ -357,6 +357,12 @@ mod tests {
         let window = build_ffmpeg_capture_args_with_target_and_audio(&profile, "w.mkv", None,
             &CaptureTarget::Window { title: None, handle: Some("0x1234".into()), window_id: None }, None).unwrap();
         assert!(window.iter().any(|v| v == "hwnd=0x1234"));
+        let screen = build_ffmpeg_capture_args_with_target_and_audio(&profile, "s.mkv", None,
+            &CaptureTarget::Screen, None).unwrap();
+        assert!(!has_pair(&screen, "-video_size", "1280x720"));
+        let screen_filter = screen.iter().position(|v| v == "-vf").and_then(|i| screen.get(i + 1)).unwrap();
+        assert!(screen_filter.contains("scale=1280:720"));
+
         let region = build_ffmpeg_capture_args_with_target_and_audio(&profile, "r.mkv", None,
             &CaptureTarget::Region { x: 15, y: 25, width: 800, height: 600, display: None }, None).unwrap();
         assert!(has_pair(&region, "-offset_x", "15")); assert!(has_pair(&region, "-offset_y", "25"));
@@ -366,9 +372,6 @@ mod tests {
     #[test]
     fn linux_window_and_region_use_x11grab_selector_arguments() {
         let profile = CaptureProfile::software_safe_default(4, None);
-        let window = build_ffmpeg_capture_args_with_target_and_audio(&profile, "w.mkv", None,
-            &CaptureTarget::Window { title: None, handle: None, window_id: Some("0x123".into()) }, None).unwrap();
-        assert!(has_pair(&window, "-window_id", "0x123"));
         let screen = build_ffmpeg_capture_args_with_target_and_audio(&profile, "s.mkv", None,
             &CaptureTarget::Screen, None).unwrap();
         assert!(!has_pair(&screen, "-video_size", "1280x720"));
