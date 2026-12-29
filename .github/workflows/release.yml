@@ -53,7 +53,7 @@ jobs:
 
       # Optional, checksum-pinned GPLv3 runtime; excluded from routine main pushes.
       - name: Bundle portable FFmpeg and FFprobe (optional)
-        if: github.event_name == 'workflow_dispatch' && inputs.bundle_ffmpeg == true
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bundle_ffmpeg == 'true'
         shell: pwsh
         run: ./scripts/stage_windows_ffmpeg.ps1
 
@@ -88,7 +88,7 @@ jobs:
         run: cargo check --workspace
 
       - name: Stage FFmpeg sidecars for the desktop installer (optional)
-        if: github.event_name == 'workflow_dispatch' && inputs.bundle_ffmpeg == true
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bundle_ffmpeg == 'true'
         shell: pwsh
         run: ./scripts/stage_windows_ffmpeg.ps1 -TauriSidecars
 
@@ -96,7 +96,7 @@ jobs:
         working-directory: apps/desktop
         shell: pwsh
         run: |
-          if ("${{ inputs.bundle_ffmpeg }}" -eq "true") {
+          if ("${{ github.event.inputs.bundle_ffmpeg }}" -eq "true") {
             npm run tauri -- build --bundles nsis --config src-tauri/tauri.ffmpeg.conf.json
           } else {
             npm run tauri -- build --bundles nsis
@@ -198,7 +198,7 @@ jobs:
       - name: Prepare release assets and notes
         shell: bash
         env:
-          BUNDLE_FFMPEG: ${{ github.event_name == 'workflow_dispatch' && inputs.bundle_ffmpeg == true }}
+          BUNDLE_FFMPEG: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.bundle_ffmpeg == 'true' }}
         run: |
           set -euo pipefail
           mkdir -p dist/release
