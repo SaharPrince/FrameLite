@@ -140,7 +140,7 @@ fn zoompan_filter(keyframes: &[ZoomKeyframe], width: u32, height: u32, fps: u32)
 
 #[cfg(test)]
 mod tests {
-    use super::{build_ffmpeg_export_args, discord_video_bitrate_kbps, BackgroundPreset, ExportPreset};
+    use super::{build_ffmpeg_export_args, build_ffmpeg_export_args_with_audio_tracks, discord_video_bitrate_kbps, BackgroundPreset, ExportPreset};
     use crate::ZoomKeyframe;
 
     #[test]
