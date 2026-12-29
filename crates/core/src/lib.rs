@@ -16,7 +16,7 @@ pub use capture::{
     AudioTrack,
     CaptureTarget,
 };
-pub use devices::{enumerate_audio_devices, AudioDevice, AudioDeviceEnumeration};
+pub use devices::{enumerate_audio_devices, enumerate_audio_devices_for_gui, AudioDevice, AudioDeviceEnumeration};
 pub use export::{
     build_ffmpeg_export_args,
     build_ffmpeg_export_args_with_audio_tracks,

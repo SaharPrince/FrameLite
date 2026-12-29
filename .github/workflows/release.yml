@@ -117,6 +117,37 @@ jobs:
             npm run tauri -- build --bundles nsis
           }
 
+      - name: Verify FFmpeg runtime is present in the NSIS bundle inputs
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.bundle_ffmpeg == 'true'
+        shell: pwsh
+        run: |
+          $runtimeFiles = @(
+            "target/release/ffmpeg.exe",
+            "target/release/ffprobe.exe"
+          )
+          foreach ($runtimeFile in $runtimeFiles) {
+            if (!(Test-Path -LiteralPath $runtimeFile -PathType Leaf) -or (Get-Item -LiteralPath $runtimeFile).Length -le 0) {
+              throw "Tauri did not stage the required runtime beside the desktop executable: $runtimeFile"
+            }
+          }
+
+          $installerScripts = Get-ChildItem -Path "target/release/nsis" -Filter "*.nsi" -File -Recurse
+          if (!$installerScripts -or $installerScripts.Count -eq 0) {
+            throw "Tauri did not emit an NSIS script; cannot verify FFmpeg/FFprobe installer entries."
+          }
+          $installerScriptText = ($installerScripts | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw }) -join "`n"
+          foreach ($toolName in @("ffmpeg.exe", "ffprobe.exe")) {
+            if ($installerScriptText -notmatch [regex]::Escape($toolName)) {
+              throw "The generated NSIS script does not reference $toolName; bundled runtime would be missing."
+            }
+          }
+
+          $installer = Get-ChildItem -Path "target/release/bundle/nsis" -Filter "*.exe" -File | Select-Object -First 1
+          if ($null -eq $installer -or $installer.Length -le 0) {
+            throw "The NSIS installer was not generated."
+          }
+          Write-Host "Verified NSIS installer $($installer.FullName) includes ffmpeg.exe and ffprobe.exe sidecars."
+
       - name: Upload FrameLite desktop installer
         uses: actions/upload-artifact@v4
         with:

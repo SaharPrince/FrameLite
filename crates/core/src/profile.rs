@@ -45,16 +45,27 @@ pub struct CaptureProfile {
 
 impl CaptureProfile {
     /// Detect a usable fixed-function encoder and otherwise select the bounded
-    /// 720p30 software profile. Android never probes for a desktop FFmpeg binary.
+    /// 720p30 software profile. CLI callers retain normal terminal behavior.
     pub fn detect() -> Self {
+        Self::detect_with_console_visibility(false)
+    }
+
+    /// Detect a profile for a GUI process without creating Windows console windows
+    /// for the short-lived FFmpeg encoder-initialization probes.
+    pub fn detect_for_gui() -> Self {
+        Self::detect_with_console_visibility(true)
+    }
+
+    fn detect_with_console_visibility(suppress_console_window: bool) -> Self {
         #[cfg(target_os = "android")]
         {
+            let _ = suppress_console_window;
             android_default_profile()
         }
 
         #[cfg(not(target_os = "android"))]
         {
-            detect_desktop_profile()
+            detect_desktop_profile(suppress_console_window)
         }
     }
 
@@ -101,7 +112,7 @@ fn android_default_profile() -> CaptureProfile {
 }
 
 #[cfg(not(target_os = "android"))]
-fn detect_desktop_profile() -> CaptureProfile {
+fn detect_desktop_profile(suppress_console_window: bool) -> CaptureProfile {
     let logical_threads = logical_cpu_count();
 
     let Some(ffmpeg_path) = resolve_ffmpeg() else {
@@ -117,7 +128,7 @@ fn detect_desktop_profile() -> CaptureProfile {
     ];
 
     for (codec_name, encoder) in encoders {
-        if probe_encoder(&ffmpeg_path, codec_name, encoder) {
+        if probe_encoder(&ffmpeg_path, codec_name, encoder, suppress_console_window) {
             return hardware_profile(encoder, ffmpeg_path);
         }
     }
@@ -175,8 +186,20 @@ fn normalized_path(path: PathBuf) -> String {
 }
 
 #[cfg(not(target_os = "android"))]
-fn probe_encoder(ffmpeg_path: &str, codec_name: &str, encoder: EncoderKind) -> bool {
+fn probe_encoder(
+    ffmpeg_path: &str,
+    codec_name: &str,
+    encoder: EncoderKind,
+    suppress_console_window: bool,
+) -> bool {
     let mut command = Command::new(ffmpeg_path);
+    #[cfg(windows)]
+    if suppress_console_window {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    #[cfg(not(windows))]
+    let _ = suppress_console_window;
     command.args(["-hide_banner", "-loglevel", "error"]);
 
     if encoder == EncoderKind::VaapiH264 {

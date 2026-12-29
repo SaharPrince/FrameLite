@@ -22,15 +22,34 @@ pub struct AudioDeviceEnumeration {
 
 /// Enumerate devices using the same FFmpeg backend used to open them. Linux
 /// uses pactl because it works with both PulseAudio and PipeWire's compatibility
-/// server. This API is deliberately unavailable on Android.
+/// server. This API is deliberately unavailable on Android. CLI calls preserve
+/// normal terminal-attached subprocess behavior.
 pub fn enumerate_audio_devices(ffmpeg_path: Option<&str>) -> Result<AudioDeviceEnumeration, String> {
+    enumerate_audio_devices_with_console_visibility(ffmpeg_path, false)
+}
+
+/// GUI variant: suppresses FFmpeg console windows on Windows without changing
+/// the recorder CLI's normal terminal behavior.
+pub fn enumerate_audio_devices_for_gui(ffmpeg_path: Option<&str>) -> Result<AudioDeviceEnumeration, String> {
+    enumerate_audio_devices_with_console_visibility(ffmpeg_path, true)
+}
+
+fn enumerate_audio_devices_with_console_visibility(
+    ffmpeg_path: Option<&str>,
+    suppress_console_window: bool,
+) -> Result<AudioDeviceEnumeration, String> {
     #[cfg(target_os = "android")]
-    { let _ = ffmpeg_path; return Err("Desktop audio enumeration is not available on Android; use Android AudioRecord/MediaProjection.".to_owned()); }
+    {
+        let _ = (ffmpeg_path, suppress_console_window);
+        return Err("Desktop audio enumeration is not available on Android; use Android AudioRecord/MediaProjection.".to_owned());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let _ = suppress_console_window;
 
     #[cfg(target_os = "windows")]
     {
         let ffmpeg = ffmpeg_path.unwrap_or("ffmpeg");
-        let output = Command::new(ffmpeg)
+        let output = ffmpeg_command(ffmpeg, suppress_console_window)
             .args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"])
             .output()
             .map_err(|error| format!("Could not enumerate DirectShow devices using {ffmpeg}: {error}. Check that FFmpeg is installed and includes the dshow input device."))?;
@@ -73,7 +92,7 @@ pub fn enumerate_audio_devices(ffmpeg_path: Option<&str>) -> Result<AudioDeviceE
     #[cfg(target_os = "macos")]
     {
         let ffmpeg = ffmpeg_path.unwrap_or("ffmpeg");
-        let output = Command::new(ffmpeg)
+        let output = ffmpeg_command(ffmpeg, suppress_console_window)
             .args(["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""])
             .output()
             .map_err(|error| format!("Could not enumerate AVFoundation audio devices using {ffmpeg}: {error}"))?;
@@ -94,6 +113,17 @@ pub fn enumerate_audio_devices(ffmpeg_path: Option<&str>) -> Result<AudioDeviceE
 
     #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos", target_os = "android")))]
     { let _ = ffmpeg_path; Err("Audio device enumeration is not supported on this platform.".to_owned()) }
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+fn ffmpeg_command(ffmpeg_path: &str, suppress_console_window: bool) -> Command {
+    let mut command = Command::new(ffmpeg_path);
+    #[cfg(windows)]
+    if suppress_console_window {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    command
 }
 
 fn parse_dshow_audio_devices(text: &str) -> Vec<AudioDevice> {
