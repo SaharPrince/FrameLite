@@ -100,12 +100,20 @@ fn runtime_readiness() -> RuntimeReadiness {
     let ffprobe_available = ffprobe_path.as_deref()
         .is_some_and(executable_responds);
 
-    let (audio_backend, audio_devices, audio_diagnostics) =
+    let (audio_backend, audio_devices, audio_diagnostics, audio_enumeration_succeeded) =
         match enumerate_audio_devices(ffmpeg_path.as_deref()) {
-            Ok(enumeration) => (enumeration.backend, enumeration.devices, enumeration.diagnostics),
-            Err(error) => (default_audio_backend().to_owned(), Vec::new(), vec![error]),
+            Ok(enumeration) => (enumeration.backend, enumeration.devices, enumeration.diagnostics, true),
+            Err(error) => (default_audio_backend().to_owned(), Vec::new(), vec![error], false),
         };
     let system_loopback_available = audio_devices.iter().any(|device| device.is_system_output);
+    let loopback_reason = if audio_enumeration_succeeded {
+        system_loopback_reason(system_loopback_available)
+    } else {
+        format!(
+            "Loopback availability could not be confirmed because audio-source enumeration failed: {}",
+            audio_diagnostics.join(" ")
+        )
+    };
 
     RuntimeReadiness {
         profile,
@@ -119,7 +127,7 @@ fn runtime_readiness() -> RuntimeReadiness {
         window_click_tracking_available: false,
         window_click_tracking_reason: window_click_tracking_reason(),
         system_loopback_available,
-        system_loopback_reason: system_loopback_reason(system_loopback_available),
+        system_loopback_reason: loopback_reason,
     }
 }
 

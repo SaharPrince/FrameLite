@@ -496,9 +496,11 @@ function QuickPillView() {
                   <p><strong>System loopback:</strong> {readiness?.systemLoopbackAvailable ? "Available. " : "Unavailable. "}{readiness?.systemLoopbackReason ?? "Checking audio backend…"}</p>
                 </div>
                 <div className="readiness-lock">
-                  {profile && (profile.suspend_ui_on_record || profile.tier === "software_only" || profile.tier === "i_gpu_safe")
-                    ? "Quick-Pill suspension is locked for SoftwareOnly and iGPU Safe capture until recording stops. F9 and the tray remain available to stop."
-                    : "Quick-Pill remains visible during Dedicated GPU capture."}
+                  {!profile
+                    ? "Detecting capture profile and recording suspension policy…"
+                    : (profile.suspend_ui_on_record || profile.tier === "software_only" || profile.tier === "i_gpu_safe")
+                      ? "Quick-Pill suspension is locked for SoftwareOnly and iGPU Safe capture until recording stops. F9 and the tray remain available to stop."
+                      : "Quick-Pill remains visible during Dedicated GPU capture."}
                 </div>
               </section>
               <div className="flags-label">FFMPEG VIDEO ARGUMENTS</div>
