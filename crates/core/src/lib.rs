@@ -19,6 +19,7 @@ pub use capture::{
 pub use devices::{enumerate_audio_devices, AudioDevice, AudioDeviceEnumeration};
 pub use export::{
     build_ffmpeg_export_args,
+    build_ffmpeg_export_args_with_audio_tracks,
     build_ffmpeg_lossless_trim_args_ms,
     discord_video_bitrate_kbps,
     BackgroundPreset,

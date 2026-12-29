@@ -27,6 +27,15 @@ pub fn build_ffmpeg_export_args(
     input_path: &str, output_path: &str, duration_secs: f64, fps: u32,
     preset: ExportPreset, background: &BackgroundPreset, auto_zoom: bool, keyframes: &[ZoomKeyframe],
 ) -> Result<Vec<String>, String> {
+    build_ffmpeg_export_args_with_audio_tracks(input_path, output_path, duration_secs, fps, preset, background, auto_zoom, keyframes, 1)
+}
+
+/// Reserves aggregate audio bitrate for every preserved microphone/system stream.
+pub fn build_ffmpeg_export_args_with_audio_tracks(
+    input_path: &str, output_path: &str, duration_secs: f64, fps: u32,
+    preset: ExportPreset, background: &BackgroundPreset, auto_zoom: bool, keyframes: &[ZoomKeyframe],
+    audio_track_count: u32,
+) -> Result<Vec<String>, String> {
     if input_path.trim().is_empty() || output_path.trim().is_empty() {
         return Err("Source and destination paths are required.".to_owned());
     }
@@ -36,10 +45,11 @@ pub fn build_ffmpeg_export_args(
             "make_zero".into(), "-f".into(), "matroska".into(), output_path.into()]);
     }
 
+    let audio_reserve_kbps = 96_u32.saturating_mul(audio_track_count);
     let (width, height, audio_kbps, video_options) = match preset {
         ExportPreset::YouTube1080p => (1920_u32, 1080_u32, 192, vec!["-crf".to_owned(), "20".to_owned()]),
-        ExportPreset::Discord25Mb => (1920, 1080, 96, vec!["-b:v".to_owned(), format!("{}k", discord_video_bitrate_kbps(duration_secs, 25, 96)?)]),
-        ExportPreset::Discord10Mb => (1280, 720, 96, vec!["-b:v".to_owned(), format!("{}k", discord_video_bitrate_kbps(duration_secs, 10, 96)?)]),
+        ExportPreset::Discord25Mb => (1920, 1080, 96, vec!["-b:v".to_owned(), format!("{}k", discord_video_bitrate_kbps(duration_secs, 25, audio_reserve_kbps)?)]),
+        ExportPreset::Discord10Mb => (1280, 720, 96, vec!["-b:v".to_owned(), format!("{}k", discord_video_bitrate_kbps(duration_secs, 10, audio_reserve_kbps)?)]),
         ExportPreset::Original => unreachable!(),
     };
     let fps = fps.clamp(24, 60);
@@ -168,6 +178,19 @@ mod tests {
         let graph = args.iter().position(|p| p == "-filter_complex").and_then(|i| args.get(i + 1)).unwrap();
         assert!(graph.contains("zoompan")); assert!(graph.contains("boxblur")); assert!(args.iter().any(|p| p == "mp4"));
     }
+    #[test]
+    fn discord_export_reserves_audio_for_each_preserved_stream() {
+        let no_frames: [ZoomKeyframe; 0] = [];
+        let one = build_ffmpeg_export_args_with_audio_tracks("in.mkv", "one.mp4", 60.0, 30,
+            ExportPreset::Discord25Mb, &BackgroundPreset::None, false, &no_frames, 1).unwrap();
+        let two = build_ffmpeg_export_args_with_audio_tracks("in.mkv", "two.mp4", 60.0, 30,
+            ExportPreset::Discord25Mb, &BackgroundPreset::None, false, &no_frames, 2).unwrap();
+        let bitrate = |args: &[String]| args.windows(2).find(|p| p[0] == "-b:v")
+            .and_then(|p| p[1].trim_end_matches('k').parse::<u32>().ok()).unwrap();
+        assert_eq!(bitrate(&one) - bitrate(&two), 96);
+        assert!(two.windows(2).any(|p| p[0] == "-b:a" && p[1] == "96k"));
+    }
+
     #[test]
     fn wallpaper_requires_a_path() {
         assert!(build_ffmpeg_export_args("in.mkv", "out.mp4", 10.0, 30, ExportPreset::YouTube1080p, &BackgroundPreset::Wallpaper(String::new()), false, &[]).is_err());

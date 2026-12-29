@@ -152,6 +152,7 @@ pub fn build_ffmpeg_capture_args_with_target_and_audio(
         let mut args = build_video_input_args(profile, target)?;
         if let Some(audio_config) = audio { args.extend(build_ffmpeg_audio_input_args(audio_config)?); }
         args.extend(profile.ffmpeg_video_args.iter().cloned());
+        append_profile_scale_filter(&mut args, profile.width, profile.height);
 
         if let Some(audio_config) = audio.filter(|config| !config.tracks.is_empty()) {
             args.extend(["-map".to_owned(), "0:v:0".to_owned()]);
@@ -174,6 +175,18 @@ pub fn build_ffmpeg_capture_args_with_target_and_audio(
     }
 }
 
+fn append_profile_scale_filter(args: &mut Vec<String>, width: u32, height: u32) {
+    if width == 0 || height == 0 { return; }
+    let scale = format!("scale={width}:{height}:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1");
+    if let Some(index) = args.iter().position(|arg| arg == "-vf") {
+        if let Some(existing) = args.get_mut(index + 1) {
+            *existing = format!("{scale},{existing}");
+            return;
+        }
+    }
+    args.extend(["-vf".to_owned(), scale]);
+}
+
 /// Fast lossless remux/trim. With "-c copy", FFmpeg seeks to packet/keyframe
 /// boundaries; cuts are not frame-exact and no media is re-encoded.
 pub fn build_ffmpeg_lossless_trim_args(input_mkv: &str, output_mkv: &str, start_secs: u64, duration_secs: Option<u32>) -> Vec<String> {
@@ -193,7 +206,8 @@ fn build_video_input_args(profile: &CaptureProfile, target: &CaptureTarget) -> R
         "-draw_mouse".to_owned(), "1".to_owned(), "-framerate".to_owned(), profile.fps.to_string()];
     match target {
         CaptureTarget::Screen => {
-            args.extend(["-video_size".to_owned(), format!("{}x{}", profile.width, profile.height), "-i".to_owned(), "desktop".to_owned()]);
+            // gdigrab defaults to native desktop dimensions; -video_size would crop.
+            args.extend(["-i".to_owned(), "desktop".to_owned()]);
         }
         CaptureTarget::Window { title, handle, .. } => {
             let input = if let Some(hwnd) = handle.as_deref().filter(|v| !v.trim().is_empty()) {
@@ -223,13 +237,13 @@ fn build_video_input_args(profile: &CaptureProfile, target: &CaptureTarget) -> R
     args.extend(["-f".to_owned(), "x11grab".to_owned(), "-draw_mouse".to_owned(), "1".to_owned(),
         "-framerate".to_owned(), profile.fps.to_string()]);
     match target {
-        CaptureTarget::Screen => args.extend(["-video_size".to_owned(), format!("{}x{}", profile.width, profile.height),
-            "-i".to_owned(), std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_owned())]),
+        CaptureTarget::Screen => args.extend(["-i".to_owned(),
+            std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_owned())]),
         CaptureTarget::Window { window_id, .. } => {
             let id = window_id.as_deref().filter(|v| is_valid_native_handle(v))
                 .ok_or_else(|| "X11 window capture needs a valid selected window id (obtain it with xwininfo).".to_owned())?;
-            args.extend(["-window_id".to_owned(), id.to_owned(), "-video_size".to_owned(),
-                format!("{}x{}", profile.width, profile.height), "-i".to_owned(),
+            // Use the selected window's native bounds; the output filter scales later.
+            args.extend(["-window_id".to_owned(), id.to_owned(), "-i".to_owned(),
                 std::env::var("DISPLAY").unwrap_or_else(|_| ":0.0".to_owned())]);
         }
         CaptureTarget::Region { x, y, width, height, display } => {
@@ -355,6 +369,18 @@ mod tests {
         let window = build_ffmpeg_capture_args_with_target_and_audio(&profile, "w.mkv", None,
             &CaptureTarget::Window { title: None, handle: None, window_id: Some("0x123".into()) }, None).unwrap();
         assert!(has_pair(&window, "-window_id", "0x123"));
+        let screen = build_ffmpeg_capture_args_with_target_and_audio(&profile, "s.mkv", None,
+            &CaptureTarget::Screen, None).unwrap();
+        assert!(!has_pair(&screen, "-video_size", "1280x720"));
+        let screen_filter = screen.iter().position(|v| v == "-vf").and_then(|i| screen.get(i + 1)).unwrap();
+        assert!(screen_filter.contains("scale=1280:720"));
+        assert!(screen_filter.contains("pad=1280:720"));
+
+        let window = build_ffmpeg_capture_args_with_target_and_audio(&profile, "w.mkv", None,
+            &CaptureTarget::Window { title: None, handle: None, window_id: Some("0x123".into()) }, None).unwrap();
+        assert!(has_pair(&window, "-window_id", "0x123"));
+        assert!(!has_pair(&window, "-video_size", "1280x720"));
+
         let region = build_ffmpeg_capture_args_with_target_and_audio(&profile, "r.mkv", None,
             &CaptureTarget::Region { x: 10, y: 20, width: 640, height: 480, display: Some(":1.0".into()) }, None).unwrap();
         assert!(region.iter().any(|v| v == ":1.0+10,20"));
