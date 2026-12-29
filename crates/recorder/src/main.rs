@@ -1,4 +1,6 @@
 use clipforge_core::{build_ffmpeg_capture_args, CaptureProfile};
+#[cfg(windows)]
+use clipforge_core::{CursorEventCollector, SidecarWriter};
 use std::{env, process::{self, Command}};
 
 #[cfg(windows)]
@@ -98,8 +100,23 @@ fn record(output: &str, seconds: Option<&str>) -> i32 {
         return 1;
     }
 
+    #[cfg(windows)]
+    let cursor_collector = match SidecarWriter::for_recording(output) {
+        Ok(writer) => match CursorEventCollector::start(writer) {
+            Ok(collector) => Some(collector),
+            Err(error) => {
+                eprintln!("Cursor event collection is unavailable: {error}");
+                None
+            }
+        },
+        Err(error) => {
+            eprintln!("Could not create cursor event sidecar: {error}");
+            None
+        }
+    };
+
     eprintln!("Recording with {}. Press Ctrl+C to stop.", profile.display_name);
-    match Command::new(ffmpeg_path).args(&args).status() {
+    let exit_code = match Command::new(ffmpeg_path).args(&args).status() {
         Ok(status) if status.success() => 0,
         Ok(status) => {
             eprintln!("FFmpeg exited with status {status}.");
@@ -109,7 +126,19 @@ fn record(output: &str, seconds: Option<&str>) -> i32 {
             eprintln!("Could not start FFmpeg at {ffmpeg_path}: {error}");
             1
         }
+    };
+
+    #[cfg(windows)]
+    if let Some(collector) = cursor_collector {
+        if let Err(error) = collector.stop() {
+            eprintln!("Could not finish cursor event sidecar: {error}");
+            if exit_code == 0 {
+                return 1;
+            }
+        }
     }
+
+    exit_code
 }
 
 fn format_command(executable: &str, args: &[String]) -> String {
