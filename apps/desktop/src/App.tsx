@@ -31,7 +31,6 @@ type RecordingInfo = {
 };
 type Target = "screen" | "window" | "region";
 type AudioDevice = { id: string; name: string; backend: string; isSystemOutput: boolean };
-type AudioDeviceEnumeration = { backend: string; devices: AudioDevice[]; diagnostics: string[] };
 type RuntimeReadiness = {
   profile: CaptureProfile;
   ffmpegAvailable: boolean;
@@ -177,6 +176,10 @@ function QuickPillView() {
 
   const onStart = useCallback(async () => {
     if (!profile) return;
+    if (!readiness?.ffmpegAvailable) {
+      notify("FFmpeg is not ready. Add ffmpeg.exe beside FrameLite or to PATH, then refresh runtime readiness.");
+      return;
+    }
     try {
       const region = target === "region" ? {
         x: Number.parseInt(regionX, 10), y: Number.parseInt(regionY, 10),
@@ -198,7 +201,7 @@ function QuickPillView() {
     } catch (error) {
       notify(String(error));
     }
-  }, [microphone, microphoneDevice, notify, preset, profile, regionHeight, regionWidth, regionX, regionY, systemAudio, systemAudioDevice, target, windowHandle, windowId, windowTitle]);
+  }, [microphone, microphoneDevice, notify, preset, profile, readiness, regionHeight, regionWidth, regionX, regionY, systemAudio, systemAudioDevice, target, windowHandle, windowId, windowTitle]);
 
   const onStop = useCallback(async () => {
     try {
@@ -379,7 +382,7 @@ function QuickPillView() {
                 <span className="record-copy"><strong>Stop</strong><small><span className="live-dot" /> {formatTime(elapsed)} · F9</small></span>
               </button>
             ) : (
-              <button className="record-button" onClick={onStart} disabled={!profile}>
+              <button className="record-button" onClick={onStart} disabled={!profile || !readiness?.ffmpegAvailable}>
                 <span className="record-icon"><Play size={15} fill="currentColor" /></span>
                 <span className="record-copy"><strong>Record</strong><small>Start capture · F9</small></span>
               </button>
@@ -469,11 +472,11 @@ function QuickPillView() {
               <section className="readiness-section" aria-label="Runtime readiness">
                 <div className="flags-label">RUNTIME READINESS</div>
                 <div className="readiness-statuses">
-                  <span className={"readiness-chip " + (readiness?.ffmpegAvailable ? "ready" : "missing")}>
-                    <i /> FFmpeg {readiness?.ffmpegAvailable ? "ready" : "missing"}
+                  <span className={"readiness-chip " + (readiness ? (readiness.ffmpegAvailable ? "ready" : "missing") : "checking")}>
+                    <i /> FFmpeg {readiness ? (readiness.ffmpegAvailable ? "ready" : "missing") : "checking"}
                   </span>
-                  <span className={"readiness-chip " + (readiness?.ffprobeAvailable ? "ready" : "missing")}>
-                    <i /> FFprobe {readiness?.ffprobeAvailable ? "ready" : "missing"}
+                  <span className={"readiness-chip " + (readiness ? (readiness.ffprobeAvailable ? "ready" : "missing") : "checking")}>
+                    <i /> FFprobe {readiness ? (readiness.ffprobeAvailable ? "ready" : "missing") : "checking"}
                   </span>
                 </div>
                 <div className="readiness-device-heading">Audio devices · {readiness?.audioBackend ?? "checking"}</div>
